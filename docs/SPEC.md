@@ -1145,6 +1145,40 @@ The `source` field is one of these values. The `type` field sets the view.
 
 **Packaging.** The release has two addon folders: `Flipside` and `Flipside_Ledger`. The TOC of `Flipside_Ledger` has `## LoadOnDemand: 1` and `## Dependencies: Flipside`.
 
+### 5.8a Items page (user request, 2026-11-28)
+
+The Items page is a page of the Flipside window, after the Ledger page. The user searches for an item and sees the own stats of it. The page only reads the ledger. It writes no record.
+
+- **Code.** `LedgerItemStats` (pure, `Shared/Services/LedgerItemStats.lua`: grouping, search, sort, derived values, unsold stock), `LedgerFilter` (pure, `Shared/Services/LedgerFilter.lua`: store options, character test, drop-down lists), `LinkInsert` (`Shared/UI/LinkInsert.lua`: the one client hook for the shift-click of an item link) and `ItemsPage` (`Shared/UI/Pages/ItemsPage.lua`). The Totals come from `LedgerItemTotal.Compute`, the same code as the item detail panel of §5.8.
+- **Loading.** The ledger addon is load-on-demand. The page asks the loader each time it opens (`LedgerLoader:Ensure`, never in combat), like the Ledger page. While the ledger is not loaded, the page shows "Loading ledger..." or the reason of the failure. It has no data then.
+- **Filter.** The page has the character drop-down (on TBC also the server drop-down) and the date range of the Ledger page, with the same ranges (`LedgerPage.RANGES`). The page shares the saved choice of the Ledger page (`ledger.view.char`, `ledger.view.range`, `ledger.view.realm`). The key of an item (D20) is matched exactly, so a gear variant and the plain item are two items in the list. A search by item ID finds every variant of the item.
+- **List (left).** The list holds every item that has an auction record in the filter: sale, purchase, post, expired, cancelled, deposit or outbid refund. An item with only loot or vendor records is not in it. Columns: Item (the name in the colour of its quality) and Net (green above 0, red below 0). A click on a header sorts the list. Net sorts the highest first on the first click; Item sorts A to Z. A second click turns the direction. The default is Net, highest first. A row shows the item tooltip. A click on a row selects the item.
+- **Search.** The box above the list filters while the user types. The text can be a part of the name (not case-sensitive), an item link (shift-click of an item puts it in the box while the box has focus) or an item ID (digits or `item:ID`). The search uses the names that the client knows. An item without a name yet shows "Item ID" and the page asks the client for the name. With a search text, the page selects the first match. If no item matches, the list shows "No item with records matches the search."
+- **Stats (right).** For the selected item the page shows the icon, the name, the scope text (for example "Last 30 days, Name") and these parts:
+  - Bought: quantity, total spent, average per item.
+  - Posted: quantity (sum of `qty` of the post records) and the number of auctions (post records).
+  - Sold: quantity, gross (Net income + AH cut), AH cut, Net income (price - cut, as "Sold" of the item detail panel) and the average per item (Net income / quantity).
+  - Unsold: expired quantity and cancelled quantity.
+  - Deposits: lost, and still active (as in the item detail panel).
+  - Result: Net profit or loss, green above 0 and red below 0. Margin per item = average Net income per item sold - average spent per item bought. The margin shows only if the item has both a bought and a sold quantity.
+  - Unsold stock: the quantity in bags, bank and mail now (`Holdings`; the characters of the filter; auctions are not counted, they are on sale), the market price of one item (the formula `scanmarket`, read with `FormulaRun`) and their product, "Stock value". A missing price gives a dash. The part has its own heading, and it is not in the net result.
+- **Realised net.** Net profit or loss is the net of `LedgerItemTotal`: Net = Sold - Bought - Deposits lost - Deposits active, where Sold = payout - the deposit that came back = price - cut. It is the money that moved in the range. The page adds no value of unsold items and no estimate to it. The Unsold stock part is not money that moved.
+- **A count that is not known** (a record with no `qty`) shows a dash. Daily sums are not counted (see §5.8 item detail).
+- **Speed.** The page reads the records of the filter once and groups them by item in one pass. It computes the totals of each item once. When a scheduler is available, the work runs as a job (`ns.StartJob`) and yields between steps. A search, a sort and a click on an item do no new read. The page keeps the result for one filter, one day and one revision of the ledger store (the store counts each change), and it builds the result again when one of them changes. A change of the filter cancels a job that runs. Records that wait in the buffer, not yet moved to the ledger store, are not in the list.
+- **Empty and error states.** No record in the filter: "No auction records for this filter." No selection: "Select an item in the list."
+
+**In-game checklist (Items page, 2026-11-28).** Run on WoW: Forever and on TBC Anniversary.
+1. Open the Items page with a character that has sold and bought items. The list shows the items, highest net first. The status text "Reading the records..." goes away.
+2. Click the Net header, then the Item header. Each click sorts. A second click turns the direction.
+3. Type a part of an item name. The list filters while you type and the first match is selected. Clear the box. The full list comes back.
+4. Shift-click an item in a bag while the box has focus. The link shows in the box and the list shows that item. Type the item ID. The list shows the same item.
+5. Select an item. Check each number against the Sales, Purchases and Auctions tabs of the Ledger page with the same filter. Net profit or loss must equal the net of the item detail panel of that item.
+6. Check Margin per item = average sold net - average bought. Select an item that has only sales. The margin line does not show.
+7. Put some of the item in the bags. Unsold stock shows the quantity. After a scan, it shows the price and the stock value. The net result does not change.
+8. Change the character and the range. The list and the stats follow. On TBC, change the server too.
+9. With a large ledger, open the page and watch the frame rate. The game must not freeze.
+10. Open the page in combat before the ledger loads. The page shows "Loading ledger... It loads when combat ends." and fills when combat ends.
+
 ### 5.9 Sniper (reference §5.2)
 
 - Repeats searches for a chosen watch list or groups; on Retail with a delay to respect throttles.
@@ -1601,6 +1635,7 @@ TSM behaviours this spec doesn't cover yet. Change the status as each one gets s
 
 | Area | What to specify | TSM reference | Status |
 | --- | --- | --- | --- |
+| Items page | Own stats for one item: bought, posted, sold, unsold, deposits, net result and unsold stock (user request, 2026-11-28) | §5.8a | Scoped (2026-11-28; in-game checks open) |
 | UI and flow | Windows, AH tabs, settings layout, contextual frames | §6 | Partly scoped (2026-10-14: AH tabs, Flipside window, size, entry points; page layouts open; Groups and Operations pages: build step 4) |
 | TBC AH tabs | Buying tab and Selling tab in the TBC `AuctionFrame`: done (Buying 2026-10-16; Selling 2026-10-16; TBC multisell posting of several stacks in one click, with the Stack size and Max stacks fields, 2026-10-16; in-game checklists open, see §3 items 7 and 14a) | §3, §6 | Scoped (in-game checks open) |
 | Vendor flips | The Buying tab source "Vendor": AH items below their vendor sell price, max price formula `buying.vendorFormula` (§5.3 point 24a). "Scan and buy" (2026-11-12): a full scan, then a walk over the rows with a click for each buy | - | Scoped (2026-10-28; Scan and buy 2026-11-12; in-game checks open) |

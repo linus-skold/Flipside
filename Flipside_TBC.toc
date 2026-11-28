@@ -72,6 +72,8 @@ Shared\Services\LedgerBuffer.lua
 Shared\Services\LedgerStore.lua
 Shared\Services\LedgerCsv.lua
 Shared\Services\LedgerItemTotal.lua
+Shared\Services\LedgerItemStats.lua
+Shared\Services\LedgerFilter.lua
 Shared\Services\LedgerLoader.lua
 Shared\Services\LedgerMoney.lua
 Shared\Services\LedgerMail.lua
@@ -106,6 +108,8 @@ Shared\UI\Pages\TooltipPage.lua
 Shared\UI\Pages\LedgerEdit.lua
 Shared\UI\Pages\LedgerItemPanel.lua
 Shared\UI\Pages\LedgerPage.lua
+Shared\UI\LinkInsert.lua
+Shared\UI\Pages\ItemsPage.lua
 Shared\UI\LogWindow.lua
 Shared\UI\MainWindow.lua
 Shared\Features\AuctionTab\AuctionTabs.lua

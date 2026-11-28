@@ -1,6 +1,7 @@
 local _, ns = ...
 
--- The Flipside window: page tabs along the bottom edge (Ledger, Groups, Operations, Lists, Tooltip, Formulas, About).
+-- The Flipside window: page tabs along the bottom edge (Ledger, Items, Groups, Operations, Lists, Tooltip,
+-- Formulas, About).
 
 local MainWindow = {}
 ns.MainWindow = MainWindow
@@ -168,7 +169,7 @@ function MainWindow.Create(deps)
             set = deps.windowSize and deps.windowSize.set,
         },
     })
-    local tooltipPage, ledgerPage, listsPage, justBuilt
+    local tooltipPage, ledgerPage, listsPage, justBuilt, itemsPage, itemsJustBuilt
     local pages = {}
     if ns.LedgerPage then
         table.insert(pages, {
@@ -177,6 +178,16 @@ function MainWindow.Create(deps)
             build = function(content)
                 ledgerPage = ns.LedgerPage.Build(content, deps)
                 justBuilt = true
+            end,
+        })
+    end
+    if ns.ItemsPage then
+        table.insert(pages, {
+            key = "items",
+            title = "Items",
+            build = function(content)
+                itemsPage = ns.ItemsPage.Build(content, deps)
+                itemsJustBuilt = true
             end,
         })
     end
@@ -255,6 +266,14 @@ function MainWindow.Create(deps)
             ledgerPage.Open()
         end
     end
+    -- The Items page does the same: it reads the ledger each time it opens.
+    local function openItems()
+        if itemsJustBuilt then
+            itemsJustBuilt = false
+        elseif itemsPage then
+            itemsPage.Open()
+        end
+    end
     local flavour = ns.Flavour or {}
     local tabs = Kit.CreatePageTabs(window, pages, { template = flavour.pageTabTemplate })
     for index, page in ipairs(pages) do
@@ -269,6 +288,13 @@ function MainWindow.Create(deps)
             tabs.buttons[index]:HookScript("OnClick", function()
                 if listsPage and listsPage.Refresh then
                     listsPage.Refresh()
+                end
+            end)
+        elseif page.key == "items" then
+            tabs.buttons[index]:HookScript("OnClick", openItems)
+            window:HookScript("OnShow", function()
+                if tabs:GetSelected() == "items" then
+                    openItems()
                 end
             end)
         elseif page.key == "ledger" then
@@ -298,6 +324,9 @@ function MainWindow.Create(deps)
         self.tabs:Select(key)
         if key == "ledger" and before ~= "ledger" and self.tabs:GetSelected() == "ledger" then
             openLedger()
+        end
+        if key == "items" and before ~= "items" and self.tabs:GetSelected() == "items" then
+            openItems()
         end
     end
     -- Show the window on the Lists page. If id is a list, select it. The Buying tab uses it (Edit lists).
