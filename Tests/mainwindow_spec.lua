@@ -128,6 +128,54 @@ describe("MainWindow", function()
         assert.are.equal("Tooltip", win.frame.Tabs[5]:GetText())
     end)
 
+    describe("Items page", function()
+        local opened
+
+        before_each(function()
+            opened = 0
+            ns.ItemsPage = {
+                Build = function(content, d)
+                    table.insert(built, { page = "items", content = content, deps = d })
+                    return {
+                        Open = function()
+                            opened = opened + 1
+                        end,
+                    }
+                end,
+            }
+        end)
+
+        it("is the tab after Ledger", function()
+            local win = ns.MainWindow.Create(deps)
+            assert.are.equal(8, #win.frame.Tabs)
+            assert.are.equal("Ledger", win.frame.Tabs[1]:GetText())
+            assert.are.equal("Items", win.frame.Tabs[2]:GetText())
+            assert.are.equal("Groups", win.frame.Tabs[3]:GetText())
+        end)
+
+        it("builds with the deps when it is selected, and does not open a second time", function()
+            local win = ns.MainWindow.Create(deps)
+            win:SelectPage("items")
+            assert.are.equal("items", built[2].page)
+            assert.are.equal(deps, built[2].deps)
+            assert.are.equal("items", win:GetSelectedPage())
+            assert.are.equal(0, opened)
+        end)
+
+        it("opens the page again when its tab is clicked after the first build", function()
+            local win = ns.MainWindow.Create(deps)
+            win:SelectPage("items")
+            win.frame.Tabs[2].scripts.OnClick(win.frame.Tabs[2])
+            assert.are.equal(1, opened)
+        end)
+
+        it("is not a tab when the page module is missing", function()
+            ns.ItemsPage = nil
+            local win = ns.MainWindow.Create(deps)
+            assert.are.equal(7, #win.frame.Tabs)
+        end)
+    end)
+
     describe("Lists page", function()
         it("builds with the deps when it is selected", function()
             local win = ns.MainWindow.Create(deps)

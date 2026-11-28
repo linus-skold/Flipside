@@ -2088,6 +2088,7 @@ local function withMainWindow(action)
             buildPreview = ns.BuildTooltipPreview,
             ledgerLoader = ns.ledgerLoader,
             ledgerBuffer = ns.ledgerBuffer,
+            runJob = ns.StartJob,
             getMoney = GetMoney,
             bus = ns.bus,
             db = ns.db,
