@@ -142,6 +142,9 @@ describe("ItemsPage", function()
             holdings = holdings,
             formulaRun = {
                 Evaluate = function(_, text, key)
+                    if text == "scanrecent" then
+                        return ({ ["100"] = 60, ["101"] = 40 })[key]
+                    end
                     assert.are.equal("scanmarket", text)
                     return key == "100" and 50 or nil
                 end,
@@ -473,16 +476,36 @@ describe("ItemsPage", function()
         it("shows the unsold stock apart from the net", function()
             page.Select("100")
             assert.are.equal("5", valueOf("Unsold stock", "In bags, bank, mail"))
-            assert.are.equal("50c", valueOf("Unsold stock", "Market price"))
-            assert.are.equal("250c", valueOf("Unsold stock", "Stock value"))
+            assert.are.equal("250c", valueOf("Unsold stock", "Value at market"))
+            assert.are.equal("300c", valueOf("Unsold stock", "Value at recent"))
             assert.are.equal(GREEN .. "3910c|r", valueOf("Result", "Net profit or loss"))
         end)
 
-        it("shows a dash for a stock with no market price", function()
+        it("shows the market price, the recent price and the signed difference", function()
+            page.Select("100")
+            assert.are.equal("50c", valueOf("Prices", "Market price"))
+            assert.are.equal("60c", valueOf("Prices", "Recent price"))
+            assert.are.equal(GREEN .. "10c|r (+20%)", valueOf("Prices", "Recent vs market"))
+        end)
+
+        it("shows a dash for a stock with no market price, and no difference", function()
             page.Select("101")
             assert.are.equal("5", valueOf("Unsold stock", "In bags, bank, mail"))
-            assert.are.equal("-", valueOf("Unsold stock", "Market price"))
-            assert.are.equal("-", valueOf("Unsold stock", "Stock value"))
+            assert.are.equal("-", valueOf("Unsold stock", "Value at market"))
+            assert.are.equal("200c", valueOf("Unsold stock", "Value at recent"))
+            assert.are.equal("-", valueOf("Prices", "Market price"))
+            assert.are.equal("40c", valueOf("Prices", "Recent price"))
+            assert.has_error(function()
+                valueOf("Prices", "Recent vs market")
+            end)
+        end)
+
+        it("shows the prices without holdings", function()
+            setup()
+            build({ holdings = false })
+            page.Select("100")
+            assert.are.equal("50c", valueOf("Prices", "Market price"))
+            assert.are.equal("60c", valueOf("Prices", "Recent price"))
         end)
 
         it("shows no stock part without holdings", function()
@@ -678,6 +701,18 @@ describe("ItemsPage", function()
             end)
             assert.are.equal("Sold", sections[3].title)
             assert.are.equal("-", sections[3].rows[1][2])
+        end)
+
+        it("shows a recent price below the market price in red", function()
+            local entry = ns.LedgerItemStats.Build({
+                { time = NOW, char = ME, type = "sale", source = "ahSale", item = "100", money = 5 },
+            })[1]
+            local sections = ns.ItemsPage.Sections(entry, nil, function(copper)
+                return copper .. "c"
+            end, { market = 100, recent = 75, diff = -25, percent = -25 })
+            local prices = sections[#sections]
+            assert.are.equal("Prices", prices.title)
+            assert.are.equal(RED .. "-25c|r (-25%)", prices.rows[3][2])
         end)
 
         it("gives a plain zero for a zero net", function()

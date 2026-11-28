@@ -277,6 +277,56 @@ describe("LedgerItemStats", function()
         end)
     end)
 
+    describe("Prices", function()
+        it("gives both prices, the difference and the percent", function()
+            local prices = Stats.Prices("100", function()
+                return 50
+            end, function()
+                return 60
+            end)
+            assert.are.equal(50, prices.market)
+            assert.are.equal(60, prices.recent)
+            assert.are.equal(10, prices.diff)
+            assert.are.equal(20, prices.percent)
+        end)
+
+        it("gives a negative difference", function()
+            local prices = Stats.Prices("100", function()
+                return 80
+            end, function()
+                return 60
+            end)
+            assert.are.equal(-20, prices.diff)
+            assert.are.equal(-25, prices.percent)
+        end)
+
+        it("gives no difference when a price is missing or a reader fails", function()
+            local prices = Stats.Prices("100", function()
+                return nil
+            end, function()
+                return 60
+            end)
+            assert.is_nil(prices.market)
+            assert.are.equal(60, prices.recent)
+            assert.is_nil(prices.diff)
+            prices = Stats.Prices("100", function()
+                error("boom")
+            end, nil)
+            assert.is_nil(prices.market)
+            assert.is_nil(prices.recent)
+        end)
+
+        it("gives no percent when the market price is 0", function()
+            local prices = Stats.Prices("100", function()
+                return 0
+            end, function()
+                return 5
+            end)
+            assert.are.equal(5, prices.diff)
+            assert.is_nil(prices.percent)
+        end)
+    end)
+
     describe("Stock", function()
         local holdings = {
             Count = function(_, key)
@@ -322,6 +372,27 @@ describe("LedgerItemStats", function()
             end)
             assert.are.equal(7, stock.qty)
             assert.is_nil(stock.value)
+        end)
+
+        it("values the stock at the recent price too", function()
+            local stock = Stats.Stock("100", holdings, function()
+                return 50
+            end, nil, function()
+                return 60
+            end)
+            assert.are.equal(60, stock.recent)
+            assert.are.equal(420, stock.recentValue)
+        end)
+
+        it("gives no recent value when the recent price is missing", function()
+            local stock = Stats.Stock("100", holdings, function()
+                return 50
+            end, nil, function()
+                return nil
+            end)
+            assert.is_nil(stock.recent)
+            assert.is_nil(stock.recentValue)
+            assert.are.equal(350, stock.value)
         end)
 
         it("gives nil without holdings", function()

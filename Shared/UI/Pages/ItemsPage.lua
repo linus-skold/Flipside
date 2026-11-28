@@ -22,6 +22,7 @@ local HINT_TEXT = "Select an item in the list."
 local SEARCH_HINT = "Search by name, item link or item ID"
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 local MARKET_SOURCE = "scanmarket"
+local RECENT_SOURCE = "scanrecent"
 local LIST_WIDTH = 290
 local FILTER_HEIGHT = 28
 local SEARCH_HEIGHT = 26
@@ -59,9 +60,10 @@ local function countText(value)
 end
 
 -- Builds the sections of the detail pane. entry: an entry of LedgerItemStats. stock: the result of
--- LedgerItemStats.Stock, or nil. Returns an array of { title, column (1 or 2), rows = { { label, value } } }.
+-- LedgerItemStats.Stock, or nil. prices: the result of LedgerItemStats.Prices, or nil.
+-- Returns an array of { title, column (1 or 2), rows = { { label, value } } }.
 -- Net profit or loss is exactly the net of LedgerItemTotal: sold - bought - deposits lost - deposits active.
-function ItemsPage.Sections(entry, stock, format)
+function ItemsPage.Sections(entry, stock, format, prices)
     format = format or money
     local total = entry.total
     local detail = ns.LedgerItemStats.Detail(total)
@@ -102,9 +104,24 @@ function ItemsPage.Sections(entry, stock, format)
     if stock then
         sections[#sections + 1] = { title = "Unsold stock", column = 2, rows = {
             { "In bags, bank, mail", tostring(stock.qty) },
-            { "Market price", m(stock.unit) },
-            { "Stock value", m(stock.value) },
+            { "Value at market", m(stock.value) },
+            { "Value at recent", m(stock.recentValue) },
         } }
+    end
+    if prices then
+        local rows = {
+            { "Market price", m(prices.market) },
+            { "Recent price", m(prices.recent) },
+        }
+        if prices.diff ~= nil then
+            local text = ItemsPage.SignedText(prices.diff, format)
+            if prices.percent ~= nil then
+                local sign = prices.percent > 0 and "+" or ""
+                text = text .. " (" .. sign .. prices.percent .. "%)"
+            end
+            rows[#rows + 1] = { "Recent vs market", text }
+        end
+        sections[#sections + 1] = { title = "Prices", column = 1, rows = rows }
     end
     return sections
 end
@@ -428,14 +445,22 @@ function ItemsPage.Build(content, deps)
         return rangeText .. ", " .. who
     end
 
-    local function stockOf(entry)
-        local keep = LedgerFilter.KeepChar(page.filter, LedgerPage.RealmOf)
-        return LedgerItemStats.Stock(entry.key, deps.holdings, function(key)
+    local function reader(source)
+        return function(key)
             if not deps.formulaRun then
                 return nil
             end
-            return (deps.formulaRun:Evaluate(MARKET_SOURCE, key))
-        end, keep)
+            return (deps.formulaRun:Evaluate(source, key))
+        end
+    end
+
+    local function stockOf(entry)
+        local keep = LedgerFilter.KeepChar(page.filter, LedgerPage.RealmOf)
+        return LedgerItemStats.Stock(entry.key, deps.holdings, reader(MARKET_SOURCE), keep, reader(RECENT_SOURCE))
+    end
+
+    local function pricesOf(entry)
+        return LedgerItemStats.Prices(entry.key, reader(MARKET_SOURCE), reader(RECENT_SOURCE))
     end
 
     function page.DrawDetail()
@@ -454,7 +479,7 @@ function ItemsPage.Build(content, deps)
         page.icon:Show()
         page.title:SetText(itemText(entry))
         page.scope:SetText(page.ScopeText())
-        page.sections = ItemsPage.Sections(entry, stockOf(entry), money)
+        page.sections = ItemsPage.Sections(entry, stockOf(entry), money, pricesOf(entry))
         drawSections(page.sections)
     end
 

@@ -175,10 +175,36 @@ function LedgerItemStats.Detail(total)
     return detail
 end
 
--- Returns the unsold stock of an item: { qty, unit, value } or nil if no holdings exist.
+-- Reads one price with a reader (reader(key) gives copper or nil). An error of the reader gives nil.
+local function readPrice(reader, key)
+    if not reader then
+        return nil
+    end
+    local ok, price = pcall(reader, key)
+    if ok and type(price) == "number" then
+        return price
+    end
+    return nil
+end
+
+-- Returns the market price and the recent price of an item: { market, recent, diff, percent }.
+-- diff = recent - market and percent (rounded) are set only when both prices exist and market is not 0.
+function LedgerItemStats.Prices(key, evaluateMarket, evaluateRecent)
+    local prices = { market = readPrice(evaluateMarket, key), recent = readPrice(evaluateRecent, key) }
+    if prices.market and prices.recent then
+        prices.diff = prices.recent - prices.market
+        if prices.market ~= 0 then
+            prices.percent = round(prices.diff * 100 / prices.market)
+        end
+    end
+    return prices
+end
+
+-- Returns the unsold stock of an item: { qty, unit, value, recent, recentValue } or nil if no holdings exist.
 -- qty counts bags, bank and mail of the characters that keepChar(name) accepts (auctions are not stock: they are
 -- on sale). unit is the market price of one item (evaluate(key) gives copper or nil). value = unit * qty.
-function LedgerItemStats.Stock(key, holdings, evaluate, keepChar)
+-- recent is the recent price of one item (evaluateRecent(key)). recentValue = recent * qty.
+function LedgerItemStats.Stock(key, holdings, evaluate, keepChar, evaluateRecent)
     if type(holdings) ~= "table" or type(holdings.Count) ~= "function" then
         return nil
     end
@@ -190,12 +216,11 @@ function LedgerItemStats.Stock(key, holdings, evaluate, keepChar)
         end
     end
     local stock = { qty = qty }
-    if qty > 0 and evaluate then
-        local ok, unit = pcall(evaluate, key)
-        if ok and type(unit) == "number" then
-            stock.unit = unit
-            stock.value = unit * qty
-        end
+    if qty > 0 then
+        stock.unit = readPrice(evaluate, key)
+        stock.value = stock.unit and stock.unit * qty or nil
+        stock.recent = readPrice(evaluateRecent, key)
+        stock.recentValue = stock.recent and stock.recent * qty or nil
     end
     return stock
 end
