@@ -18,8 +18,10 @@ LedgerMail.PENDING_SECONDS = 10
 LedgerMail.FINGERPRINT_DAYS = 31
 -- The most mails that one read looks at.
 LedgerMail.MAX_MAILS = 100
--- A scheduled read that takes this many milliseconds or more goes to deps.slow (SPEC 7.5).
+-- A scheduled read that takes this many milliseconds or more goes to deps.slow (SPEC 7.5). A read of many mails is
+-- cut in steps of one frame each: this is the most mails whose invoice (and text) one step reads.
 LedgerMail.SLOW_MS = 25
+LedgerMail.READS_PER_STEP = 8
 
 local SECONDS_PER_DAY = 86400
 
@@ -149,7 +151,24 @@ function Mail:_Signature()
     return table.concat(parts, "\31")
 end
 
--- Read the inbox. Returns the list of entries, or nil if the read is not possible.
+-- The cache key of a header: the fields that tell one mail from another.
+local function headerKey(header)
+    return table.concat({ tostring(header.sender), tostring(header.subject), tostring(header.money),
+        tostring(header.itemCount), tostring(header.itemQuantity), tostring(header.itemLink) }, "\31")
+end
+
+-- End the step of a sliced read. It does nothing outside the read coroutine, or when the read must run in one piece.
+-- Returns true if the step ended (the read goes on in a later frame).
+function Mail:_Yield()
+    if self._co and not self._sync and coroutine.running() == self._co then
+        coroutine.yield()
+        return true
+    end
+    return false
+end
+
+-- Read the inbox. Returns the list of entries, or nil if the read is not possible. In the read coroutine it ends
+-- the step after READS_PER_STEP mails that need an invoice read.
 function Mail:_Read()
     local api = self._api
     local total = api.numItems()
@@ -168,19 +187,38 @@ function Mail:_Read()
         local header = api.header(index)
         headers[index] = header
         if type(header) == "table" and not self:_AnySecret(header) then
-            local key = table.concat({ tostring(header.sender), tostring(header.subject), tostring(header.money),
-                tostring(header.itemCount), tostring(header.itemQuantity), tostring(header.itemLink) }, "\31")
+            local key = headerKey(header)
             keys[index] = key
             keyCount[key] = (keyCount[key] or 0) + 1
         end
     end
     local oldCache, newCache = self._cache, {}
+    -- A cancelled read keeps the results that it has (see _Cancel).
+    self._partial = newCache
+    local reads = 0
+    local stepped = false
     for index = 1, last do
         local header = headers[index]
         if type(header) == "table" then
             local key = keys[index]
             local rec = key and keyCount[key] == 1 and oldCache[key] or nil
             local invoice
+            if not rec and self._invoices then
+                reads = reads + 1
+                -- After the first step the indexes can have shifted. A client call for an index needs the same
+                -- mail as in pass 1. If it is not, stop: the results that are checked stay, a new read follows.
+                if stepped and key then
+                    local now = api.header(index)
+                    if type(now) ~= "table" or self:_AnySecret(now) or headerKey(now) ~= key then
+                        self._stats.stale = self._stats.stale + 1
+                        for cacheKey, kept in pairs(newCache) do
+                            oldCache[cacheKey] = kept
+                        end
+                        self._deferred = true
+                        return nil
+                    end
+                end
+            end
             if rec then
                 self._stats.cacheHits = self._stats.cacheHits + 1
                 invoice = rec.invoice
@@ -235,6 +273,10 @@ function Mail:_Read()
                     link = text(header.itemLink),
                     invoice = type(invoice) == "table" and invoice or nil,
                 }
+            end
+            if reads >= LedgerMail.READS_PER_STEP then
+                reads = 0
+                stepped = self:_Yield() or stepped
             end
         end
     end
@@ -587,6 +629,7 @@ end
 
 -- Drop the snapshot, the signature and the caches (a new mailbox visit).
 function Mail:_Reset()
+    self:_Cancel(true)
     self._cheap = false
     self._snapshot = nil
     self._signature = nil
@@ -627,19 +670,91 @@ end
 
 -- Read the inbox, compare it with the snapshot, write the first-sight records and keep the drops. If reset is
 -- true the old snapshot is dropped first (a new mailbox visit).
-function Mail:Refresh(reset)
+-- A read of many mails runs in steps of one frame each (see _Step). If sync is true, the read runs in one piece.
+function Mail:Refresh(reset, sync)
     if reset then
         self:_Reset()
     end
-    -- The header signature is cheap. If it is the same as at the last full read, the inbox did not change.
-    local signature = self._snapshot and self:_Signature() or nil
-    if signature and signature == self._signature then
+    if self._co then
+        if not sync then
+            -- The read in steps goes on. Its checks keep it safe when the inbox changes. A new read follows it.
+            self._again = true
+            return
+        end
+        -- A read in one piece replaces a read in steps. The results of that read stay in the cache.
+        self:_Cancel()
+    end
+    -- The header signature is cheap. If it is the same as at the last full read, the inbox did not change. The
+    -- signature belongs to the headers of pass 1, so a change during the steps gives a new read at the end.
+    local signature = self:_Signature()
+    if self._snapshot and signature and signature == self._signature then
         self._stats.unchanged = self._stats.unchanged + 1
         self:_Settle()
         return
     end
     self._deferred = false
-    local list = self:_Read()
+    self._co = coroutine.create(function()
+        return self:_Read()
+    end)
+    self._sync = sync == true
+    self:_Step(self._gen, signature)
+end
+
+-- Stop a read that is in steps. If discard is not true, the results that it has stay in the cache.
+function Mail:_Cancel(discard)
+    self._gen = self._gen + 1
+    if self._co and self._partial and not discard then
+        for key, rec in pairs(self._partial) do
+            self._cache[key] = rec
+        end
+    end
+    self._co, self._partial, self._again = nil, nil, false
+end
+
+-- Run one step of the read. If the read is not complete, the next step runs in the next frame.
+function Mail:_Step(gen, signature)
+    local co = self._co
+    if gen ~= self._gen or not co then
+        return
+    end
+    local ok, list = coroutine.resume(co)
+    if not ok then
+        self._co, self._partial = nil, nil
+        error(debug.traceback(co, tostring(list)), 0)
+    end
+    if coroutine.status(co) == "suspended" then
+        self._stats.steps = self._stats.steps + 1
+        self._after(0, function()
+            self:_Timed(function()
+                self:_Step(gen, signature)
+            end)
+        end)
+        return
+    end
+    self._co, self._partial = nil, nil
+    self:_Apply(list, signature)
+    -- An event came during the steps. The next read finds out whether the inbox changed (the signature).
+    if self._again then
+        self._again = false
+        self:_Schedule()
+    end
+end
+
+-- Run fn. If deps.clock and deps.slow exist and fn takes SLOW_MS or more, report it (SPEC 7.5).
+function Mail:_Timed(fn)
+    local clock = self._clock
+    local started = clock and clock()
+    fn()
+    if started and self._slow then
+        local elapsed = clock() - started
+        if elapsed >= LedgerMail.SLOW_MS then
+            pcall(self._slow, "ledger mail read", elapsed)
+        end
+    end
+end
+
+-- The end of a read: compare the list with the snapshot and write the records.
+function Mail:_Apply(list, signature)
     if not list then
         self._signature = nil
         if self._deferred then
@@ -706,7 +821,7 @@ end
 
 -- True while a drop waits for its money change or a refresh is scheduled.
 function Mail:HasPending()
-    return #self._pending > 0 or self._scheduled == true
+    return #self._pending > 0 or self._scheduled == true or self._co ~= nil
 end
 
 function Mail:_Schedule()
@@ -718,15 +833,9 @@ function Mail:_Schedule()
         self._scheduled = false
         -- After the close the inbox reads empty, and the close handler has done the last read.
         if not self._closed then
-            local clock = self._clock
-            local started = clock and clock()
-            self:Refresh()
-            if started and self._slow then
-                local elapsed = clock() - started
-                if elapsed >= LedgerMail.SLOW_MS then
-                    pcall(self._slow, "ledger mail read", elapsed)
-                end
-            end
+            self:_Timed(function()
+                self:Refresh()
+            end)
         end
     end)
 end
@@ -736,10 +845,11 @@ end
 -- Drops that no held gain claims are not pending (the mails were not taken). Then the snapshot ends.
 function Mail:_Close()
     local snapshot = self._snapshot
-    if self._scheduled and snapshot then
+    -- A read in steps counts as a scheduled read: the read ends in one piece now, with the results that it has.
+    if (self._scheduled or self._co) and snapshot then
         local total = self._api.numItems()
         if type(total) == "number" and total > 0 and not self:_Secret(total) then
-            self:Refresh()
+            self:Refresh(false, true)
         elseif #self._tracker:HeldMail() > 0 then
             local drops = self._Match(snapshot, {})
             local first = #self._pending + 1
@@ -757,6 +867,7 @@ function Mail:_Close()
             end
         end
     end
+    self:_Cancel(true)
     self._snapshot = nil
     self._signature = nil
     self._textRead = {}
@@ -816,8 +927,9 @@ function LedgerMail.Attach(deps)
         _pending = {},
         _textRead = {},
         _cache = {},
+        _gen = 0,
         _stats = {
-            cacheHits = 0, cacheMisses = 0,
+            steps = 0, stale = 0, cacheHits = 0, cacheMisses = 0,
             sales = 0, sellers = 0, expired = 0, cancelled = 0, refunds = 0, mailMoney = 0, duplicates = 0, skipped = 0,
             rejected = 0, noInvoice = 0, unknownInvoice = 0, late = 0, unchanged = 0, reads = 0, deferred = 0,
         },
@@ -839,6 +951,8 @@ function LedgerMail.Attach(deps)
         mail:_Close()
     end)
     bus:Subscribe("MAIL_INBOX_UPDATE", OWNER, function()
+        -- A read in steps goes on: it checks the header of each mail before a client call (a shift of the indexes
+        -- stops it). The debounced read after it finds out whether the inbox changed.
         mail:_Schedule()
     end)
     deps.tracker:SetMailMatcher(function(amount)

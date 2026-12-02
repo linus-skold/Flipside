@@ -6,14 +6,14 @@ describe("InventoryCapture", function()
         return "|cff1eff00|Hitem:" .. id .. "::::::::60:::::|h[x]|h|r"
     end
 
-    local function attach()
+    local function attach(extra)
         local holdings = {
             SetLocation = function(_, location, items)
                 saved[#saved + 1] = { location = location, items = items }
                 return true
             end,
         }
-        return ns.InventoryCapture.Attach({
+        local deps = {
             bus = bus,
             holdings = holdings,
             holdingsRead = ns.HoldingsRead,
@@ -32,7 +32,9 @@ describe("InventoryCapture", function()
                     numItems = function() return #mail end,
                     header = function(i)
                         local m = mail[i]
-                        return "pkg", "stat", "Sender" .. i, "Subject" .. i, m.money or 0, 0, 3, #m
+                        local name = m.name or i
+                        return "pkg", "stat", "Sender" .. name, "Subject" .. name, m.money or 0, 0, 3, #m,
+                            false, false, false, false, false, m.qty, nil
                     end,
                     itemLink = function(i, a)
                         attachmentReads = attachmentReads + 1
@@ -48,7 +50,11 @@ describe("InventoryCapture", function()
             end,
             report = function(message) reports[#reports + 1] = message end,
             take = { IsActive = function() return taking end },
-        })
+        }
+        for name, value in pairs(extra or {}) do
+            deps[name] = value
+        end
+        return ns.InventoryCapture.Attach(deps)
     end
 
     local function run()
@@ -159,6 +165,217 @@ describe("InventoryCapture", function()
         run()
         ns.HoldingsRead.Mail = info
         assert.are.equal(2, calls)
+    end)
+
+    describe("the mail read per mail", function()
+        local function manyMails(total)
+            mail = {}
+            for index = 1, total do
+                mail[index] = { { link = link(100 + index), count = index }, name = index }
+            end
+        end
+
+        local function total()
+            local sum = 0
+            for _, count in pairs(last("mail") or {}) do sum = sum + count end
+            return sum
+        end
+
+        it("reads again only the mail whose header changed", function()
+            manyMails(3)
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(3, attachmentReads)
+            assert.are.equal(6, total())
+            mail[2].money = 5
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(4, attachmentReads, "one mail read again")
+            assert.are.equal(6, total())
+            mail[4] = { { link = link(104), count = 10 } }
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(5, attachmentReads, "only the new mail is read")
+            assert.are.equal(16, total())
+        end)
+
+        it("makes no attachment call for a mail with no items", function()
+            mail = { {}, { { link = link(31), count = 2 } } }
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(1, attachmentReads)
+            assert.are.equal(2, last("mail")["31"])
+        end)
+
+        it("does not use the cache for two mails with the same header", function()
+            mail = { { { link = link(31), count = 2 } }, { { link = link(32), count = 3 } } }
+            local api = {
+                numItems = function() return #mail end,
+                header = function() return "pkg", "stat", "Same", "Same", 0, 0, 3, 1 end,
+                itemLink = function(i, a) return mail[i][a] and mail[i][a].link end,
+                itemInfo = function(i, a) return "n", 0, "t", mail[i][a].count end,
+            }
+            local store = {}
+            local items = ns.HoldingsRead.Mail(api, ns.ScanKey.New({}), { cache = {}, store = store })
+            assert.are.equal(2, items["31"])
+            assert.are.equal(3, items["32"])
+            assert.is_nil(next(store), "equal headers are not cached")
+        end)
+
+        it("reads many mails in steps and saves once with the same result", function()
+            manyMails(25)
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.is_nil(last("mail"), "the first frame does not end the read")
+            assert.are.equal(ns.HoldingsRead.MAIL_READS_PER_STEP, attachmentReads)
+            run()
+            assert.is_nil(last("mail"))
+            run()
+            assert.are.equal(25, attachmentReads)
+            assert.are.equal(325, total())
+            local count = #saved
+            run()
+            assert.are.equal(count, #saved, "no step after the end")
+        end)
+
+        it("starts again on a new event and drops the results of the old read", function()
+            manyMails(25)
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            run()
+            run()
+            run()
+            run()
+            assert.are.equal(35, attachmentReads, "10 of the old read, then all 25 again")
+            assert.are.equal(325, total())
+        end)
+
+        it("never caches the wrong mail when the indexes shift between two steps", function()
+            manyMails(25)
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(10, attachmentReads)
+            table.remove(mail, 1)
+            run()
+            assert.are.equal(10, attachmentReads, "the check stops the read before a client call")
+            assert.is_nil(last("mail"), "no result is saved")
+            run()
+            run()
+            run()
+            run()
+            assert.are.equal(324, total())
+            assert.is_nil(last("mail")["101"])
+            assert.are.equal(2, last("mail")["102"])
+            assert.are.equal(25, last("mail")["125"])
+            assert.are.equal(34, attachmentReads, "10 of the stopped read, then the 24 mails")
+        end)
+
+        it("empties the cache at MAIL_SHOW and at MAIL_CLOSED", function()
+            for _, event in ipairs({ "MAIL_SHOW", "MAIL_CLOSED" }) do
+                manyMails(3)
+                attachmentReads = 0
+                bus:Emit("MAIL_CLOSED")
+                bus:Emit("MAIL_INBOX_UPDATE")
+                run()
+                assert.are.equal(3, attachmentReads)
+                bus:Emit(event)
+                mail[4] = { { link = link(104), count = 10 }, name = 4 }
+                bus:Emit("MAIL_INBOX_UPDATE")
+                run()
+                assert.are.equal(3 + 4, attachmentReads, "all mails are read again after " .. event)
+                mail = {}
+                bus:Emit("MAIL_INBOX_UPDATE")
+                run()
+            end
+        end)
+
+        it("reads again when only the first item quantity of a mail changes", function()
+            mail = { { { link = link(31), count = 2 }, qty = 2 } }
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(1, attachmentReads)
+            mail[1].qty = 3
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(2, attachmentReads, "the signature is not the same")
+        end)
+
+        it("has the first item quantity and link in the key of a mail", function()
+            local reads, currentLink, quantity = 0, link(31), 2
+            local api = {
+                numItems = function() return 1 end,
+                header = function()
+                    return "p", "s", "Bob", "Hi", 0, 0, 3, 1, false, false, false, false, false, quantity, currentLink
+                end,
+                itemLink = function() reads = reads + 1 return currentLink end,
+                itemInfo = function() return "n", 0, "t", quantity end,
+            }
+            local resolver = ns.ScanKey.New({})
+            local first = {}
+            local items = ns.HoldingsRead.Mail(api, resolver, { cache = {}, store = first })
+            assert.are.equal(2, items["31"])
+            local second = {}
+            ns.HoldingsRead.Mail(api, resolver, { cache = first, store = second })
+            assert.are.equal(1, reads, "the same header uses the cache")
+            currentLink, quantity = link(32), 5
+            items = ns.HoldingsRead.Mail(api, resolver, { cache = second, store = {} })
+            assert.are.equal(2, reads, "a new link or quantity makes a new read")
+            assert.are.equal(5, items["32"])
+            assert.is_nil(items["31"])
+        end)
+
+        it("ends the read at MAIL_CLOSED and keeps the saved location", function()
+            manyMails(25)
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            bus:Emit("MAIL_CLOSED")
+            run()
+            run()
+            run()
+            assert.are.equal(ns.HoldingsRead.MAIL_READS_PER_STEP, attachmentReads)
+            assert.is_nil(last("mail"))
+        end)
+
+        it("stops the read while a take runs and reads again when the take ends", function()
+            manyMails(25)
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            taking = true
+            run()
+            run()
+            assert.are.equal(ns.HoldingsRead.MAIL_READS_PER_STEP, attachmentReads)
+            assert.is_nil(last("mail"))
+            taking = false
+            bus:Emit("Flipside.MailTakeEnded")
+            run()
+            run()
+            run()
+            assert.are.equal(325, total())
+            assert.are.equal(35, attachmentReads, "the stopped read gives no cache: 10, then all 25")
+        end)
+
+        it("reports a slow step as mail holdings read", function()
+            local now, labels = 0, {}
+            manyMails(25)
+            timers = {}
+            attach({
+                clock = function()
+                    now = now + 30
+                    return now
+                end,
+                slow = function(label) labels[#labels + 1] = label end,
+            })
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            run()
+            local found = false
+            for _, label in ipairs(labels) do
+                found = found or label == "mail holdings read"
+            end
+            assert.is_true(found)
+        end)
     end)
 
     it("reports a failing read once", function()

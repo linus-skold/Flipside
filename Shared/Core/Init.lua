@@ -1022,6 +1022,8 @@ local function openInventory()
             resolver = buildKeyResolver(),
             after = C_Timer.After,
             report = ns.ReportError,
+            clock = debugprofilestop,
+            slow = perfLine,
             take = mailTake(),
         })
     end)

@@ -365,7 +365,9 @@ function MailHost.Attach(deps)
             inboxScheduled = false
             if inboxDirty and open and host.inbox and host.inbox.frame:IsShown() then
                 inboxDirty = false
-                host.inbox:Refresh()
+                timed(deps, "mailbox inbox refresh", function()
+                    host.inbox:Refresh()
+                end)
             end
         end)
     end)
