@@ -33,7 +33,8 @@ describe("InventoryCapture", function()
                     header = function(i)
                         local m = mail[i]
                         local name = m.name or i
-                        return "pkg", "stat", "Sender" .. name, "Subject" .. name, m.money or 0, 0, 3, #m
+                        return "pkg", "stat", "Sender" .. name, "Subject" .. name, m.money or 0, 0, 3, #m,
+                            false, false, false, false, false, m.qty, nil
                     end,
                     itemLink = function(i, a)
                         attachmentReads = attachmentReads + 1
@@ -288,6 +289,17 @@ describe("InventoryCapture", function()
                 bus:Emit("MAIL_INBOX_UPDATE")
                 run()
             end
+        end)
+
+        it("reads again when only the first item quantity of a mail changes", function()
+            mail = { { { link = link(31), count = 2 }, qty = 2 } }
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(1, attachmentReads)
+            mail[1].qty = 3
+            bus:Emit("MAIL_INBOX_UPDATE")
+            run()
+            assert.are.equal(2, attachmentReads, "the signature is not the same")
         end)
 
         it("has the first item quantity and link in the key of a mail", function()
