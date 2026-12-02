@@ -56,7 +56,8 @@ function InventoryCapture.Attach(deps)
         return clean
     end
 
-    -- A cheap text of the inbox headers: the count, and for each mail the sender, subject, money, item count, first item quantity and first item link.
+    -- A cheap text of the inbox headers: the count, and for each mail the sender, subject, money, item count,
+    -- first item quantity and first item link.
     -- Returns nil if the client gives no header function or a call fails.
     local function mailSignature()
         local mailApi = api.mail
