@@ -56,7 +56,7 @@ function InventoryCapture.Attach(deps)
         return clean
     end
 
-    -- A cheap text of the inbox headers: the count, and for each mail the sender, subject, money and item count.
+    -- A cheap text of the inbox headers: the count, and for each mail the sender, subject, money, item count, first item quantity and first item link.
     -- Returns nil if the client gives no header function or a call fails.
     local function mailSignature()
         local mailApi = api.mail
@@ -70,12 +70,13 @@ function InventoryCapture.Attach(deps)
         count = tonumber(count) or 0
         local parts = { count }
         for index = 1, count do
-            local okHeader, _, _, sender, subject, money, _, _, itemCount = pcall(mailApi.header, index)
+            local okHeader, _, _, sender, subject, money, _, _, itemCount, _, _, _, _, _, quantity, link =
+                pcall(mailApi.header, index)
             if not okHeader or (sender == nil and subject == nil) then
                 return nil
             end
             parts[#parts + 1] = table.concat({ tostring(sender), tostring(subject), tostring(money),
-                tostring(itemCount) }, "\31")
+                tostring(itemCount), tostring(quantity), tostring(link) }, "\31")
         end
         return table.concat(parts, "\30")
     end
@@ -106,7 +107,6 @@ function InventoryCapture.Attach(deps)
 
     -- The mail read in steps. job = { co, store, signature } while it runs. mailGen changes at each cancel, so that
     -- a timer of an old job does nothing. The cache keeps the attachment result of each mail (key of its header).
-    local mailJob
     local mailGen = 0
     capture.mailCache = {}
 
@@ -116,7 +116,6 @@ function InventoryCapture.Attach(deps)
     -- started (a MAIL_INBOX_UPDATE event, a take), so no result is safe for the cache.
     local function cancelMail()
         mailGen = mailGen + 1
-        mailJob = nil
     end
 
     -- A new mailbox visit, or the end of one: the cache of the mail results is empty.
@@ -156,7 +155,6 @@ function InventoryCapture.Attach(deps)
         timed("mail holdings read", function()
             local ok, items, stats = coroutine.resume(job.co)
             if not ok then
-                mailJob = nil
                 report("mail", debug.traceback(job.co, tostring(items)))
             elseif coroutine.status(job.co) == "suspended" then
                 deps.after(0, function()
@@ -164,12 +162,10 @@ function InventoryCapture.Attach(deps)
                 end)
             elseif stats and stats.stale then
                 -- The indexes shifted between two steps: drop the result and read again after the delay.
-                mailJob = nil
                 schedule("mail", function()
                     capture.ReadMail()
                 end)
             else
-                mailJob = nil
                 finishMail(job, items, stats)
             end
         end)
@@ -204,7 +200,6 @@ function InventoryCapture.Attach(deps)
                 end,
             })
         end)
-        mailJob = job
         stepMail(mailGen, job)
     end
 
