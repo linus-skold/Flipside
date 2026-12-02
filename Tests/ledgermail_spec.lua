@@ -1033,19 +1033,61 @@ describe("LedgerMail", function()
             assert.are.equal(31, #bySource("ahExpired"))
         end)
 
-        it("starts again on a new burst and keeps the invoices that it read", function()
+        it("goes on when a burst comes during the read and checks the inbox after it", function()
             expiredMails(30)
             open()
-            local first = calls.invoice
             bus:Emit("MAIL_INBOX_UPDATE")
-            steps(10)
-            assert.are.equal(first, calls.invoice, "no step runs after the burst")
-            assert.are.equal(0, #records)
             advance(0.4)
+            assert.are.equal(0, #records, "the debounced read does not replace the read in steps")
             steps(10)
             assert.are.equal(30, calls.invoice, "each invoice is read once")
             assert.are.equal(30, #bySource("ahExpired"))
+            assert.is_true(mail:HasPending(), "a read after the end is scheduled")
+            advance(0.4)
+            assert.are.equal(30, calls.invoice, "the inbox did not change: no new read")
+            assert.are.equal(30, #bySource("ahExpired"))
+            assert.is_true(mail:Stats().unchanged >= 1)
             assert.is_false(mail:HasPending())
+        end)
+
+        it("reads a new mail that comes during the steps with the read after them", function()
+            expiredMails(30)
+            open()
+            inbox[31] = { sender = "AH", subject = "Expired: Item 31", money = 0, itemCount = 1,
+                itemLink = "link:31" }
+            bus:Emit("MAIL_INBOX_UPDATE")
+            advance(0.4)
+            steps(10)
+            assert.are.equal(30, #bySource("ahExpired"))
+            advance(0.4)
+            steps(3)
+            assert.are.equal(31, #bySource("ahExpired"))
+            assert.are.equal(31, calls.invoice, "only the new mail is read")
+        end)
+
+        it("never reads or caches the invoice of the wrong mail when the indexes shift between steps", function()
+            for index = 1, 12 do
+                inbox[index] = saleMail("Buyer" .. index, 1000 * index, 10, 5)
+                inbox[index].subject = "Sold: Item " .. index
+                inbox[index].invoice.itemName = "Item " .. index
+            end
+            open()
+            assert.are.equal(8, calls.invoice)
+            table.remove(inbox, 1)
+            steps(1)
+            assert.are.equal(8, calls.invoice, "the header check stops the read before the call")
+            assert.are.equal(1, mail:Stats().stale)
+            advance(0.4)
+            steps(3)
+            assert.are.equal(11, #inbox)
+            -- Item 9 now sits at index 8. Its invoice must be the invoice of Buyer9.
+            assert.are.equal("Sold: Item 9", inbox[8].subject)
+            inbox[8].money = 0
+            change(9005)
+            advance(0.4)
+            advance(2)
+            assert.are.equal(1, #bySource("ahSale"))
+            assert.are.equal("Buyer9", bySource("ahSale")[1].counterparty)
         end)
 
         it("reads the rest in one piece when the mailbox closes before the read ends", function()

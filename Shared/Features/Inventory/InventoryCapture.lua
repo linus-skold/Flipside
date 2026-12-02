@@ -110,15 +110,19 @@ function InventoryCapture.Attach(deps)
     local mailGen = 0
     capture.mailCache = {}
 
-    -- Stop a mail read that is in steps. The results that it has stay in the cache.
+    local schedule
+
+    -- Stop a mail read that is in steps. The results of that read are lost: the indexes can have shifted since it
+    -- started (a MAIL_INBOX_UPDATE event, a take), so no result is safe for the cache.
     local function cancelMail()
         mailGen = mailGen + 1
-        if mailJob then
-            for key, entry in pairs(mailJob.store) do
-                capture.mailCache[key] = entry
-            end
-            mailJob = nil
-        end
+        mailJob = nil
+    end
+
+    -- A new mailbox visit, or the end of one: the cache of the mail results is empty.
+    local function resetMail()
+        cancelMail()
+        capture.mailCache = {}
     end
 
     -- The end of a mail read: save the location, then keep the cache and the signature of a clean read.
@@ -153,10 +157,16 @@ function InventoryCapture.Attach(deps)
             local ok, items, stats = coroutine.resume(job.co)
             if not ok then
                 mailJob = nil
-                report("mail", items)
+                report("mail", debug.traceback(job.co, tostring(items)))
             elseif coroutine.status(job.co) == "suspended" then
                 deps.after(0, function()
                     stepMail(gen, job)
+                end)
+            elseif stats and stats.stale then
+                -- The indexes shifted between two steps: drop the result and read again after the delay.
+                mailJob = nil
+                schedule("mail", function()
+                    capture.ReadMail()
                 end)
             else
                 mailJob = nil
@@ -188,7 +198,9 @@ function InventoryCapture.Attach(deps)
                 yield = function()
                     if coroutine.running() == job.co then
                         coroutine.yield()
+                        return true
                     end
+                    return false
                 end,
             })
         end)
@@ -203,7 +215,7 @@ function InventoryCapture.Attach(deps)
     -- Run the read once after the delay, however many events come in the meantime.
     -- While a mail take is active, the bag and mail reads wait: the last one runs once when the take ends.
     -- label is the name of the read in the perf line when it takes long (SPEC 7.5).
-    local function schedule(kind, fn, label)
+    schedule = function(kind, fn, label)
         if pending[kind] then
             return
         end
@@ -249,15 +261,17 @@ function InventoryCapture.Attach(deps)
         end
     end)
     deps.bus:Subscribe("MAIL_INBOX_UPDATE", OWNER, function()
+        -- An update can shift the indexes: a read in steps ends here, and the debounced read starts again.
         -- The read of the mail times its own steps ("mail holdings read").
+        cancelMail()
         schedule("mail", function()
             capture.ReadMail()
         end)
     end)
-    -- The inbox reads empty after the close: a read in steps ends and keeps the last saved mail location.
-    deps.bus:Subscribe("MAIL_CLOSED", OWNER, function()
-        cancelMail()
-    end)
+    -- A new visit and the close empty the cache of the mail results. A read in steps ends at the close and keeps the
+    -- last saved mail location. A debounced read that is already scheduled can still start after the close.
+    deps.bus:Subscribe("MAIL_SHOW", OWNER, resetMail)
+    deps.bus:Subscribe("MAIL_CLOSED", OWNER, resetMail)
     deps.bus:Subscribe(deps.ownedEvent or "OWNED_AUCTIONS_UPDATED", OWNER, function()
         schedule("auctions", function()
             capture.ReadAuctions()

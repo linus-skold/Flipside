@@ -83,8 +83,20 @@ end
 HoldingsRead.MAIL_READS_PER_STEP = 10
 
 -- The text of the header fields of a mail. Two equal texts mean the same mail for the cache of HoldingsRead.Mail.
-local function MailKey(sender, subject, money, itemCount)
-    return table.concat({ tostring(sender), tostring(subject), tostring(money), tostring(itemCount) }, "\31")
+local function MailKey(sender, subject, money, itemCount, quantity, link)
+    return table.concat({ tostring(sender), tostring(subject), tostring(money), tostring(itemCount),
+        tostring(quantity), tostring(link) }, "\31")
+end
+
+-- Reads the header of a mail. Returns the key and the item count, or nil if the header is not readable.
+-- The results of GetInboxHeaderInfo: 3 sender, 4 subject, 5 money, 8 item count, 14 first item quantity, 15 first
+-- item link (the same on Forever and TBC).
+local function HeaderKey(api, index)
+    local ok, _, _, sender, subject, money, _, _, itemCount, _, _, _, _, _, quantity, link = pcall(api.header, index)
+    if ok and (sender ~= nil or subject ~= nil) and type(itemCount) == "number" then
+        return MailKey(sender, subject, money, itemCount, quantity, link), itemCount
+    end
+    return nil
 end
 
 -- Reads the attachments of one mail into mine (key -> count). expected is the item count of the header, or nil.
@@ -117,7 +129,9 @@ end
 -- found as many attachments as the header says. opts (optional) = { cache, store, yield }: cache is the store of the
 -- last read (key of the header fields -> { items, skipped }); a mail with a unique key and the same header fields
 -- takes its result from the cache; store gets the results of this read (the caller keeps it as the next cache);
--- yield() is called after MAIL_READS_PER_STEP mails that needed a read, so that the caller can split the read.
+-- yield() is called after MAIL_READS_PER_STEP mails that needed a read, so that the caller can split the read; it
+-- returns true if the read went on in a later step. Before each read of a later step, the header of the mail must
+-- still give the key of pass 1; if not, the read ends with stats.stale = true.
 function HoldingsRead.Mail(api, resolver, opts)
     local items, stats = {}, NewStats("rows")
     local okNum, numMails = pcall(api.numItems)
@@ -130,15 +144,15 @@ function HoldingsRead.Mail(api, resolver, opts)
     local keys, expecteds, keyCount = {}, {}, {}
     if api.header then
         for index = 1, total do
-            local okHeader, _, _, sender, subject, money, _, _, itemCount = pcall(api.header, index)
-            if okHeader and (sender ~= nil or subject ~= nil) and type(itemCount) == "number" then
-                local key = MailKey(sender, subject, money, itemCount)
+            local key, itemCount = HeaderKey(api, index)
+            if key then
                 keys[index], expecteds[index] = key, itemCount
                 keyCount[key] = (keyCount[key] or 0) + 1
             end
         end
     end
     local reads = 0
+    local stepped = false
     for index = 1, total do
         stats.rows = stats.rows + 1
         local expected = expecteds[index]
@@ -154,6 +168,12 @@ function HoldingsRead.Mail(api, resolver, opts)
                 store[key] = entry
             end
         elseif expected ~= 0 then
+            -- After a step the indexes can have shifted. A mail that is not the one of pass 1 ends the read:
+            -- stats.stale is true, and the caller discards the result and reads again.
+            if stepped and key and HeaderKey(api, index) ~= key then
+                stats.stale = true
+                return items, stats
+            end
             local mine = {}
             local found, skipped, errors = ReadAttachments(api, resolver, index, expected, mine)
             for itemKey, count in pairs(mine) do
@@ -168,7 +188,7 @@ function HoldingsRead.Mail(api, resolver, opts)
             reads = reads + 1
             if opts and opts.yield and reads >= HoldingsRead.MAIL_READS_PER_STEP then
                 reads = 0
-                opts.yield()
+                stepped = opts.yield() and true or stepped
             end
         end
     end
