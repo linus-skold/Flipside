@@ -79,27 +79,96 @@ function HoldingsRead.Bank(api, resolver, bagIDs)
     return ReadBagList(api, resolver, bagIDs or HoldingsRead.BANK_BAGS)
 end
 
--- Reads mail attachments. api = { numItems(), itemLink(index, attachment), itemInfo(index, attachment) }.
-function HoldingsRead.Mail(api, resolver)
+-- The most mails with attachments that one step of a mail read looks at (see opts.yield of HoldingsRead.Mail).
+HoldingsRead.MAIL_READS_PER_STEP = 10
+
+-- The text of the header fields of a mail. Two equal texts mean the same mail for the cache of HoldingsRead.Mail.
+local function MailKey(sender, subject, money, itemCount)
+    return table.concat({ tostring(sender), tostring(subject), tostring(money), tostring(itemCount) }, "\31")
+end
+
+-- Reads the attachments of one mail into mine (key -> count). expected is the item count of the header, or nil.
+-- Returns the number of attachments found, the skipped count and the error count.
+local function ReadAttachments(api, resolver, index, expected, mine)
+    local found, skipped, errors = 0, 0, 0
+    for attachment = 1, ATTACHMENTS_MAX do
+        if expected and found >= expected then
+            break
+        end
+        local okLink, link = pcall(api.itemLink, index, attachment)
+        if not okLink then
+            errors = errors + 1
+        elseif type(link) == "string" then
+            found = found + 1
+            local okInfo, _, _, _, count = pcall(api.itemInfo, index, attachment)
+            if not okInfo then
+                errors = errors + 1
+            elseif not Add(mine, resolver, ItemIDOf(link), link, count) then
+                skipped = skipped + 1
+            end
+        end
+    end
+    return found, skipped, errors
+end
+
+-- Reads mail attachments. api = { numItems(), itemLink(index, attachment), itemInfo(index, attachment),
+-- header(index) (optional, GetInboxHeaderInfo) }.
+-- With api.header, a mail with an item count of 0 has no attachment read, and the read of a mail stops when it has
+-- found as many attachments as the header says. opts (optional) = { cache, store, yield }: cache is the store of the
+-- last read (key of the header fields -> { items, skipped }); a mail with a unique key and the same header fields
+-- takes its result from the cache; store gets the results of this read (the caller keeps it as the next cache);
+-- yield() is called after MAIL_READS_PER_STEP mails that needed a read, so that the caller can split the read.
+function HoldingsRead.Mail(api, resolver, opts)
     local items, stats = {}, NewStats("rows")
     local okNum, numMails = pcall(api.numItems)
     if not okNum then
         stats.errors = 1
         return items, stats
     end
-    for index = 1, tonumber(numMails) or 0 do
+    local total = tonumber(numMails) or 0
+    local cache, store = opts and opts.cache, opts and opts.store
+    local keys, expecteds, keyCount = {}, {}, {}
+    if api.header then
+        for index = 1, total do
+            local okHeader, _, _, sender, subject, money, _, _, itemCount = pcall(api.header, index)
+            if okHeader and (sender ~= nil or subject ~= nil) and type(itemCount) == "number" then
+                local key = MailKey(sender, subject, money, itemCount)
+                keys[index], expecteds[index] = key, itemCount
+                keyCount[key] = (keyCount[key] or 0) + 1
+            end
+        end
+    end
+    local reads = 0
+    for index = 1, total do
         stats.rows = stats.rows + 1
-        for attachment = 1, ATTACHMENTS_MAX do
-            local okLink, link = pcall(api.itemLink, index, attachment)
-            if not okLink then
-                stats.errors = stats.errors + 1
-            elseif type(link) == "string" then
-                local okInfo, _, _, _, count = pcall(api.itemInfo, index, attachment)
-                if not okInfo then
-                    stats.errors = stats.errors + 1
-                elseif not Add(items, resolver, ItemIDOf(link), link, count) then
-                    stats.skipped = stats.skipped + 1
-                end
+        local expected = expecteds[index]
+        local key = keys[index]
+        local unique = key ~= nil and keyCount[key] == 1
+        local entry = unique and cache and cache[key] or nil
+        if entry then
+            for itemKey, count in pairs(entry.items) do
+                items[itemKey] = (items[itemKey] or 0) + count
+            end
+            stats.skipped = stats.skipped + entry.skipped
+            if store then
+                store[key] = entry
+            end
+        elseif expected ~= 0 then
+            local mine = {}
+            local found, skipped, errors = ReadAttachments(api, resolver, index, expected, mine)
+            for itemKey, count in pairs(mine) do
+                items[itemKey] = (items[itemKey] or 0) + count
+            end
+            stats.skipped = stats.skipped + skipped
+            stats.errors = stats.errors + errors
+            -- A mail with a missing attachment link or a failed call is read again at the next read.
+            if store and unique and errors == 0 and expected and found >= expected then
+                store[key] = { items = mine, skipped = skipped }
+            end
+            reads = reads + 1
+            if opts and opts.yield and reads >= HoldingsRead.MAIL_READS_PER_STEP then
+                reads = 0
+                opts.yield()
             end
         end
     end
