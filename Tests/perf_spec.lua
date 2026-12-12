@@ -87,7 +87,9 @@ describe("Perf", function()
             now = now + 4
             ran = ran + 1
         end)
-        timers[1].fn()
+        local wrapped = timers[1]
+        timers = {}
+        wrapped.fn()
         advance()
         assert.are.equal(1, #lines)
         assert.are.equal("perf timer Shared/X.lua:7 n=1 ms=4.0 max=4.0", lines[1])

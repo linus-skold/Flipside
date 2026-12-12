@@ -195,7 +195,7 @@ function Mail:_Read()
     local last = math.min(total, LedgerMail.MAX_MAILS)
     local headers, keys, keyCount = {}, {}, {}
     for index = 1, last do
-        local header = self:_Header(index, self._sync)
+        local header = self:_Header(index, self._live)
         headers[index] = header
         if type(header) == "table" and not self:_AnySecret(header) then
             local key = headerKey(header)
@@ -697,7 +697,10 @@ function Mail:Refresh(reset, sync)
     end
     -- The header signature is cheap. If it is the same as at the last full read, the inbox did not change. The
     -- signature belongs to the headers of pass 1, so a change during the steps gives a new read at the end.
-    local signature = self:_Signature(sync == true)
+    -- A read after a money gain is live too: the gain can come before MAIL_INBOX_UPDATE, with the old cache.
+    local live = sync == true or self._liveNext == true
+    self._liveNext = false
+    local signature = self:_Signature(live)
     if self._snapshot and signature and signature == self._signature then
         self._stats.unchanged = self._stats.unchanged + 1
         self:_Settle()
@@ -708,6 +711,7 @@ function Mail:Refresh(reset, sync)
         return self:_Read()
     end)
     self._sync = sync == true
+    self._live = live
     self:_Step(self._gen, signature)
 end
 
@@ -773,7 +777,7 @@ function Mail:_Apply(list, signature)
         end
         return
     end
-    self._signature = signature or self:_Signature(self._sync)
+    self._signature = signature or self:_Signature(self._live)
     local drops = self._snapshot and self._Match(self._snapshot, list) or {}
     if self._cheap then
         -- The baseline has only headers. Each mail is still new to the full read: it gets its first-sight records.
@@ -819,6 +823,7 @@ end
 function Mail:_OnGain(amount)
     local drops = self:_TakePending(amount)
     if not drops then
+        self._liveNext = true
         self:_Schedule()
     end
     if not drops then
