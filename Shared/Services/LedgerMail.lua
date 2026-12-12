@@ -195,7 +195,8 @@ function Mail:_Read()
     local last = math.min(total, LedgerMail.MAX_MAILS)
     local headers, keys, keyCount = {}, {}, {}
     for index = 1, last do
-        -- Pass 1 reads live: the invoice and text reads of step 1 have no stale check, so the header must be the live one.
+        -- Pass 1 reads live: the invoice and text reads of step 1 have no stale check,
+        -- so the header must be the live one.
         local header = self:_Header(index, true)
         headers[index] = header
         if type(header) == "table" and not self:_AnySecret(header) then
