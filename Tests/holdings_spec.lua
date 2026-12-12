@@ -40,6 +40,30 @@ describe("Holdings", function()
         assert.are.same({ bags = 200, bank = 100 }, entry.seen)
     end)
 
+    it("gives the same counts after a change as an index built from the saved data", function()
+        local saved = {}
+        local _, a = Open(saved, "Alice-Realm")
+        local _, b = Open(saved, "Bob-Other")
+        a:SetLocation("bags", { ["10"] = 3, ["10#b1"] = 1 })
+        b:SetLocation("mail", { ["10"] = 7, ["11"] = 2 })
+        a:SetClass("MAGE")
+        a:Count("10") -- builds the index
+        now = 300
+        a:SetLocation("bags", { ["10"] = 4, ["12"] = 6 })
+        a:SetLocation("auctions", { ["10"] = 1 })
+        a:SetClass("ROGUE")
+        local _, fresh = Open(saved, "Alice-Realm")
+        for _, key in ipairs({ "10", "10#b1", "11", "12", "13" }) do
+            assert.are.same(fresh:Count(key), a:Count(key), key)
+        end
+        assert.are.equal(fresh:CountInBags("10"), a:CountInBags("10"))
+        assert.are.equal(4, a:CountInBags("10"))
+        a:Forget("Bob-Other")
+        local _, after = Open(saved, "Alice-Realm")
+        assert.are.same(after:Count("10"), a:Count("10"))
+        assert.are.equal(0, a:Count("11").total)
+    end)
+
     it("rejects an unknown location", function()
         local _, h = Open({})
         assert.has_error(function() h:SetLocation("void", {}) end)

@@ -5,6 +5,7 @@ assert(loadfile(manifest.path("LedgerRecord")))("Flipside", ns)
 assert(loadfile(manifest.path("LedgerBalance")))("Flipside", ns)
 assert(loadfile(manifest.path("LedgerMoney")))("Flipside", ns)
 assert(loadfile(manifest.path("LedgerMail")))("Flipside", ns)
+assert(loadfile(manifest.path("MailHeaders")))("Flipside", ns)
 
 local bus, clock, money, records, timers, subscribed, secrets, tracker, mail, inbox, fps, calls
 
@@ -707,6 +708,71 @@ describe("LedgerMail", function()
         end)
     end)
 
+    describe("the shared header snapshot", function()
+        local snapshot, rawCalls
+
+        before_each(function()
+            bus = ns.EventBus.New({})
+            rawCalls = 0
+            snapshot = ns.MailHeaders.New(function(index)
+                rawCalls = rawCalls + 1
+                return inbox[index]
+            end, bus)
+            tracker = newTracker()
+            mail = attach({
+                api = {
+                    numItems = function()
+                        return #inbox
+                    end,
+                    header = function(index)
+                        calls.header = calls.header + 1
+                        return inbox[index]
+                    end,
+                    headerCached = function(index)
+                        return (snapshot.Read(index))
+                    end,
+                    invoice = function(index)
+                        return inbox[index].invoice
+                    end,
+                },
+            })
+        end)
+
+        it("gives one header pass for a burst of MAIL_INBOX_UPDATE with the other readers", function()
+            for index = 1, 3 do
+                inbox[index] = saleMail("Buyer" .. index, 1000 * index, 10, 5)
+                inbox[index].subject = "Sold: Item " .. index
+                inbox[index].invoice.itemName = "Item " .. index
+            end
+            open()
+            inbox[2].money = 0
+            local before = rawCalls
+            for _ = 1, 5 do
+                bus:Emit("MAIL_INBOX_UPDATE")
+            end
+            -- The capture and the inbox list read the same headers after the same burst.
+            for index = 1, 3 do
+                snapshot.Read(index)
+            end
+            advance(0.4)
+            for index = 1, 3 do
+                snapshot.Read(index)
+            end
+            assert.are.equal(3, rawCalls - before, "one client read for each mail")
+            assert.are.equal(0, calls.header, "no live read without a stale check")
+        end)
+
+        it("reads live in the read in one piece at the close", function()
+            inbox[1] = saleMail("Rich", 9500, 100, 550)
+            open()
+            local before = rawCalls
+            inbox[1].money = 0
+            bus:Emit("MAIL_INBOX_UPDATE")
+            bus:Emit("MAIL_CLOSED")
+            assert.is_true(calls.header > 0, "the sync read reads live")
+            assert.are.equal(before, rawCalls)
+        end)
+    end)
     describe("the cost of a read", function()
         local function fiveSales()
             for index = 1, 5 do

@@ -2,7 +2,8 @@ local _, ns = ...
 
 -- A cache for the container reads of the client. The inventory capture, the auto rules and the mailing view read the
 -- bags after the same BAG_UPDATE_DELAYED burst. They read through one snapshot, so the client is called once for each
--- bag and slot in a burst. The cache is empty again after BAG_UPDATE_DELAYED or ITEM_LOCK_CHANGED.
+-- bag and slot in a burst. The cache is empty again after BAG_UPDATE_DELAYED. ITEM_LOCK_CHANGED (bag, slot) clears only
+-- that slot, because the lock flag is the only data that it changes. The event comes many times in one mail take.
 local BagSnapshot = {}
 ns.BagSnapshot = BagSnapshot
 
@@ -45,10 +46,18 @@ function BagSnapshot.New(api, bus)
         return info or nil
     end
 
-    if bus then
-        for _, event in ipairs(BagSnapshot.EVENTS) do
-            bus:Subscribe(event, OWNER, snapshot.Invalidate)
+    -- bag and slot of the event. An event with a bag and no slot is an equipment slot: it changes no bag data.
+    local function onLock(_, bag, slot)
+        if bag == nil then
+            snapshot.Invalidate()
+        elseif slot ~= nil and infos[bag] then
+            infos[bag][slot] = nil
         end
+    end
+
+    if bus then
+        bus:Subscribe("BAG_UPDATE_DELAYED", OWNER, snapshot.Invalidate)
+        bus:Subscribe("ITEM_LOCK_CHANGED", OWNER, onLock)
     end
     return snapshot
 end

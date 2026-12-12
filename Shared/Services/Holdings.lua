@@ -47,34 +47,51 @@ local function ClassOf(stored)
     return type(class) == "string" and class:match("^%u+$") and class or nil
 end
 
--- Builds the exact and base count maps once; changes clear them.
+-- Builds the count maps of one character: { exact, base, seen, class }.
+function H:_BuildCharacter(character)
+    local sub = { exact = {}, base = {}, seen = {}, class = ClassOf(self:_Read(character)) }
+    for _, location in ipairs(LOCATIONS) do
+        local data = self:_Read(character).locations[location]
+        if type(data) == "table" and type(data.items) == "table" then
+            sub.seen[location] = data.seen
+            for key, count in pairs(data.items) do
+                local parsed = ns.ItemString.ParseKey(key)
+                if parsed and IsCount(count) then
+                    Add(sub.exact, key, character, location, count)
+                    Add(sub.base, string.format("%d", parsed.itemID), character, location, count)
+                end
+            end
+        end
+    end
+    return sub
+end
+
+-- Builds the count maps of all characters once. A change builds again only the maps of the character that changed.
 function H:_Index()
     if self._index then
         return self._index
     end
-    local index = { exact = {}, base = {}, seen = {}, class = {} }
+    local index = { characters = {} }
     for _, character in ipairs(self._db:ListCharacters()) do
-        local seen = {}
-        index.class[character] = ClassOf(self:_Read(character))
-        for _, location in ipairs(LOCATIONS) do
-            local data = self:_Read(character).locations[location]
-            if type(data) == "table" and type(data.items) == "table" then
-                seen[location] = data.seen
-                for key, count in pairs(data.items) do
-                    local parsed = ns.ItemString.ParseKey(key)
-                    if parsed and IsCount(count) then
-                        Add(index.exact, key, character, location, count)
-                        Add(index.base, string.format("%d", parsed.itemID), character, location, count)
-                    end
-                end
-            end
-        end
-        index.seen[character] = seen
+        index.characters[character] = self:_BuildCharacter(character)
     end
     self._index = index
     return index
 end
 
+-- The data of one character changed: build its maps again. With no index yet, the next Count builds all.
+function H:_Rebuild(character)
+    if self._index then
+        self._index.characters[character] = self:_BuildCharacter(character)
+    end
+end
+
+-- A character has no data any more: drop its maps.
+function H:_Drop(character)
+    if self._index then
+        self._index.characters[character] = nil
+    end
+end
 function Holdings.New(db, options)
     if type(db) ~= "table" then
         error("db must be a table", 2)
@@ -115,7 +132,7 @@ function H:SetLocation(location, items)
     copy.class = current.class
     copy.locations[location] = { seen = self._clock(), items = clean }
     local ok = self._db:SetFor(self._character, STORE_KEY, copy)
-    self._index = nil
+    self:_Rebuild(self._character)
     return ok
 end
 
@@ -130,21 +147,23 @@ function H:Count(key)
         return result
     end
     local index = self:_Index()
-    local map, lookup = index.exact, key
-    if IsBaseKey(parsed) then
-        map, lookup = index.base, string.format("%d", parsed.itemID)
-    end
-    for character, counts in pairs(map[lookup] or {}) do
-        local entry = { name = character, class = index.class[character], total = 0, bags = 0, bank = 0, mail = 0,
-            auctions = 0, seen = {} }
-        for _, location in ipairs(LOCATIONS) do
-            local n = counts[location] or 0
-            entry[location] = n
-            entry.total = entry.total + n
-            entry.seen[location] = index.seen[character][location]
+    local base = IsBaseKey(parsed)
+    local lookup = base and string.format("%d", parsed.itemID) or key
+    for character, sub in pairs(index.characters) do
+        local counts = (base and sub.base or sub.exact)[lookup]
+        counts = counts and counts[character]
+        if counts then
+            local entry = { name = character, class = sub.class, total = 0, bags = 0, bank = 0, mail = 0,
+                auctions = 0, seen = {} }
+            for _, location in ipairs(LOCATIONS) do
+                local n = counts[location] or 0
+                entry[location] = n
+                entry.total = entry.total + n
+                entry.seen[location] = sub.seen[location]
+            end
+            result.total = result.total + entry.total
+            result.characters[#result.characters + 1] = entry
         end
-        result.total = result.total + entry.total
-        result.characters[#result.characters + 1] = entry
     end
     table.sort(result.characters, function(a, b)
         if a.total ~= b.total then
@@ -160,12 +179,14 @@ function H:CountInBags(key)
     if not parsed then
         return 0
     end
-    local index = self:_Index()
-    local map, lookup = index.exact, key
-    if IsBaseKey(parsed) then
-        map, lookup = index.base, string.format("%d", parsed.itemID)
+    local sub = self:_Index().characters[self._character]
+    if not sub then
+        return 0
     end
-    local counts = (map[lookup] or {})[self._character]
+    local base = IsBaseKey(parsed)
+    local lookup = base and string.format("%d", parsed.itemID) or key
+    local byCharacter = (base and sub.base or sub.exact)[lookup]
+    local counts = byCharacter and byCharacter[self._character]
     return counts and counts.bags or 0
 end
 
@@ -183,7 +204,7 @@ function H:SetClass(class)
         copy.locations[name] = data
     end
     local ok = self._db:SetFor(self._character, STORE_KEY, copy)
-    self._index = nil
+    self:_Rebuild(self._character)
     return ok
 end
 
@@ -192,7 +213,7 @@ function H:Forget(character)
     local ok = self._db:RemoveFor(character, STORE_KEY)
     -- The saved surname (CharacterName) would keep the character in the list.
     self._db:RemoveFor(character, ns.CharacterName and ns.CharacterName.SETTING_KEY or "surname")
-    self._index = nil
+    self:_Drop(character)
     return ok
 end
 

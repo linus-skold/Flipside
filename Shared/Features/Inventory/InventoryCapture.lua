@@ -64,6 +64,8 @@ function InventoryCapture.Attach(deps)
         if not (mailApi and mailApi.header) then
             return nil
         end
+        -- The signature uses the shared header snapshot. The steps of the read use mailApi.header (live).
+        local readHeader = mailApi.headerCached or mailApi.header
         local okNum, count = pcall(mailApi.numItems)
         if not okNum then
             return nil
@@ -72,7 +74,7 @@ function InventoryCapture.Attach(deps)
         local parts = { count }
         for index = 1, count do
             local okHeader, _, _, sender, subject, money, _, _, itemCount, _, _, _, _, _, quantity, link =
-                pcall(mailApi.header, index)
+                pcall(readHeader, index)
             if not okHeader or (sender == nil and subject == nil) then
                 return nil
             end

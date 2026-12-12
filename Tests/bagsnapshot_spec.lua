@@ -55,13 +55,44 @@ describe("BagSnapshot", function()
         assert.are.same({ 2, false }, readerPass())
     end)
 
-    it("reads the client again after ITEM_LOCK_CHANGED", function()
+    it("reads only the locked slot again after ITEM_LOCK_CHANGED with a bag and a slot", function()
+        readerPass()
+        bags[0][1] = { itemID = 1, isLocked = true }
+        bags[0][2] = { itemID = 3 }
+        local calls = apiCalls
+        bus:Emit("ITEM_LOCK_CHANGED", 0, 1)
+        local seen = readerPass()
+        assert.are.equal(calls + 1, apiCalls, "one client call for the one slot")
+        assert.is_true(snapshot.itemInfo(0, 1).isLocked)
+        assert.are.same({ 1, false }, seen, "slot 2 stays cached")
+    end)
+
+    it("gives one scan for a burst of BAG_UPDATE_DELAYED and many ITEM_LOCK_CHANGED", function()
+        bus:Emit("BAG_UPDATE_DELAYED")
+        for _ = 1, 20 do
+            bus:Emit("ITEM_LOCK_CHANGED", 0, 1)
+        end
+        local before = apiCalls
+        readerPass() -- capture
+        readerPass() -- auto rules
+        readerPass() -- mailing view
+        assert.are.equal(3, apiCalls - before, "one numSlots call and one itemInfo call for each slot")
+    end)
+
+    it("ignores ITEM_LOCK_CHANGED of an equipment slot", function()
+        readerPass()
+        local calls = apiCalls
+        bus:Emit("ITEM_LOCK_CHANGED", 16)
+        readerPass()
+        assert.are.equal(calls, apiCalls)
+    end)
+
+    it("clears all after ITEM_LOCK_CHANGED with no bag", function()
         readerPass()
         bags[0][2] = { itemID = 3 }
         bus:Emit("ITEM_LOCK_CHANGED")
         assert.are.same({ 1, 3 }, readerPass())
     end)
-
     it("reads the client again after Invalidate", function()
         readerPass()
         local calls = apiCalls
