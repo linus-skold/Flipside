@@ -15,7 +15,7 @@ local function pack(...)
 end
 
 -- header(index) is GetInboxHeaderInfo. bus is optional: with it, the cache clears on the events above.
--- Returns { Read, Invalidate, calls }. Read(index) gives all results of header(index) from the cache.
+-- Returns { Read, Live, Invalidate, calls }. Read(index) gives all results of header(index) from the cache.
 -- calls is the count of client calls so far. A failed call is not cached.
 function MailHeaders.New(header, bus)
     local snapshot = { calls = 0 }
@@ -32,6 +32,14 @@ function MailHeaders.New(header, bus)
             snapshot.calls = snapshot.calls + 1
             cache[index] = row
         end
+        return unpack(row, 1, row.n)
+    end
+
+    -- A live read: calls the client and writes the result in the cache, so the readers after it see it.
+    function snapshot.Live(index)
+        local row = pack(header(index))
+        snapshot.calls = snapshot.calls + 1
+        cache[index] = row
         return unpack(row, 1, row.n)
     end
 

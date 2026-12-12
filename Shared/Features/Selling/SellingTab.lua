@@ -1660,7 +1660,6 @@ end
 -- A tab that is not active makes no bag read (a mailbox take fires many bag events). It reads once when it shows.
 function Tab:_OnBags()
     if not self.active then
-        self.bagsDirty = true
         return
     end
     self:_QueueSync()
@@ -4053,7 +4052,6 @@ end
 function Tab:Select()
     self.api.Enter(self.active)
     self.active = true
-    self.bagsDirty = nil
     self.content:Show()
     if not self.loaded then
         self.loaded = true

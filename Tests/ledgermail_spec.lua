@@ -762,6 +762,26 @@ describe("LedgerMail", function()
             assert.are.equal(0, calls.header, "no live read without a stale check")
         end)
 
+        it("reads pass 1 live, so a cached header cannot pair with the invoice of another mail", function()
+            inbox[1] = saleMail("Old", 1000, 10, 5)
+            open()
+            bus:Emit("MAIL_INBOX_UPDATE")
+            snapshot.Read(1) -- another reader fills the cache with the old mail
+            inbox[1] = saleMail("New", 2000, 10, 5)
+            inbox[2] = saleMail("Other", 3000, 10, 5)
+            inbox[2].subject = "Sold: Item 2"
+            calls.header = 0
+            advance(0.4)
+            assert.is_true(calls.header >= #inbox, "pass 1 reads each header live")
+            local seen = {}
+            for _, record in ipairs(records) do
+                seen[#seen + 1] = record.counterparty
+            end
+            for _, name in ipairs(seen) do
+                assert.are_not.equal("Old", name)
+            end
+        end)
+
         it("reads live in the read in one piece at the close", function()
             inbox[1] = saleMail("Rich", 9500, 100, 550)
             open()

@@ -1037,7 +1037,9 @@ local function buildInventoryApi()
     if type(GetInboxNumItems) == "function" and type(GetInboxItemLink) == "function"
         and type(GetInboxItem) == "function" then
         api.mail = { numItems = GetInboxNumItems, itemLink = GetInboxItemLink, itemInfo = GetInboxItem,
-            header = type(GetInboxHeaderInfo) == "function" and GetInboxHeaderInfo or nil,
+            -- The steps of the mail read call the client live; the result goes into the header cache.
+            header = type(GetInboxHeaderInfo) == "function"
+                and (mailHeaders() and mailHeaders().Live or GetInboxHeaderInfo) or nil,
             headerCached = mailHeaders() and mailHeaders().Read or nil }
     end
     if ns.AuctionClient.CanReadOwned() then
@@ -1273,7 +1275,7 @@ local function readMailHeader(read, index)
 end
 
 local function mailHeader(index)
-    return readMailHeader(GetInboxHeaderInfo, index)
+    return readMailHeader(mailHeaders() and mailHeaders().Live or GetInboxHeaderInfo, index)
 end
 
 local function mailHeaderCached(index)
@@ -1631,6 +1633,7 @@ local function createInboxList(page, blocked)
     local api = {
         numItems = GetInboxNumItems,
         header = GetInboxHeaderInfo,
+        headerLive = mailHeaders() and mailHeaders().Live or nil,
         headerCached = mailHeaders() and mailHeaders().Read or nil,
         openID = function()
             return inbox.openMailID
@@ -2185,7 +2188,7 @@ function ns.OpenLogWindow()
         return
     end
     local ok, err = pcall(function()
-        ns.LogWindow.Create({ log = ns.Log, after = timerAfter }):Toggle()
+        ns.LogWindow.Create({ log = ns.Log, after = C_Timer.After }):Toggle()
     end)
     if not ok then
         ns.ReportError("the log window is not available this session: " .. tostring(err))

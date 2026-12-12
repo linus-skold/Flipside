@@ -38,6 +38,20 @@ describe("MailHeaders", function()
         end
     end)
 
+    it("writes a live read into the cache", function()
+        local state = "unread"
+        local live = ns.MailHeaders.New(function()
+            return state
+        end)
+        assert.are.equal("unread", live.Read(1))
+        state = "read"
+        assert.are.equal("unread", live.Read(1))
+        assert.are.equal("read", live.Live(1))
+        local before = live.calls
+        assert.are.equal("read", live.Read(1))
+        assert.are.equal(before, live.calls, "the cached read after a live read makes no client call")
+    end)
+
     it("does not cache a failed call", function()
         local fail = true
         local failing = ns.MailHeaders.New(function()

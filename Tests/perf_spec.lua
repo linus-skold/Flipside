@@ -95,6 +95,18 @@ describe("Perf", function()
         assert.are.equal("perf timer Shared/X.lua:7 n=1 ms=4.0 max=4.0", lines[1])
     end)
 
+    it("passes an error of a timed callback on unchanged", function()
+        perf:Set(true)
+        timers = {}
+        local problem = { text = "boom" }
+        perf:After(1, function()
+            error(problem, 0)
+        end)
+        local ok, err = pcall(timers[1].fn)
+        assert.is_false(ok)
+        assert.are.equal(problem, err)
+    end)
+
     it("times every handler of the bus through the time hook", function()
         local bus = ns.EventBus.New({
             clock = function()

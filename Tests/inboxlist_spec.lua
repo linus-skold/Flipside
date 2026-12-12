@@ -6,7 +6,7 @@ describe("InboxList", function()
 
     local function loadModules()
         local env = { Flavour = {} }
-        for _, name in ipairs({ "Theme", "Widgets", "List", "InboxList" }) do
+        for _, name in ipairs({ "Theme", "Widgets", "List", "MailHeaders", "InboxList" }) do
             assert(loadfile(manifest.path(name)))("Flipside", env)
         end
         return env
@@ -99,6 +99,43 @@ describe("InboxList", function()
 
     after_each(function()
         mock.teardown()
+    end)
+
+    it("keeps a mail read after Open when the list refreshes from the shared header snapshot", function()
+        local snapshot = ns.MailHeaders.New(header)
+        local parent = CreateFrame("Frame", "InboxFrame2", UIParent)
+        local shared = ns.InboxList.Create(parent, {
+            api = {
+                numItems = function()
+                    return #mails, #mails
+                end,
+                header = header,
+                headerCached = snapshot.Read,
+                headerLive = snapshot.Live,
+                openID = function()
+                    return openID
+                end,
+                open = function(index)
+                    mails[index].read = true
+                end,
+            },
+            formatMoney = tostring,
+            blizzard = function()
+                return clientFrames
+            end,
+            openMail = function()
+                return openMail
+            end,
+            place = function(frame)
+                frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 13, -70)
+            end,
+        })
+        shared:Show()
+        assert.is_false(shared.mails[1].read)
+        shared:Open(1)
+        assert.is_true(shared.mails[1].read)
+        shared:Refresh()
+        assert.is_true(shared.mails[1].read, "a refresh from the cache shows the mail as read")
     end)
 
     it("shows one row for each mail, all in one list", function()

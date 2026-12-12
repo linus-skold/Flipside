@@ -142,7 +142,7 @@ end
 -- clients: package icon, stationery icon, sender, subject, money, COD, days left, item count, was read.
 -- With cached true, the read uses api.headerCached (the shared header snapshot) when the api has it.
 function InboxList.ReadMail(api, index, cached)
-    local read = cached and api.headerCached or api.header
+    local read = cached and api.headerCached or api.headerLive or api.header
     local packageIcon, stationeryIcon, sender, subject, money, cod, days, itemCount, wasRead, _, _, _, isGM =
         read(index)
     return {
@@ -339,7 +339,8 @@ local function buildBar(view, parent)
 end
 
 -- deps: api = { numItems() (GetInboxNumItems), header(index) (GetInboxHeaderInfo),
--- headerCached(index) (optional, the same from the shared snapshot), open(index), openID()
+-- headerCached(index) and headerLive(index) (optional, the same from the shared snapshot; the live one
+-- writes into it), open(index), openID()
 -- (the index of the open mail or 0), isModified() (optional, the Shift-click test), autoLoot(index) (optional,
 -- AutoLootMailItem), freeSlots() (optional, the free bag slots) }, notify(text) (optional, a short status),
 -- onTake() (optional, called when a take starts),
