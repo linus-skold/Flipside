@@ -746,6 +746,7 @@ describe("LedgerMail", function()
             end
             open()
             inbox[2].money = 0
+            calls.header = 0
             local before = rawCalls
             for _ = 1, 5 do
                 bus:Emit("MAIL_INBOX_UPDATE")
@@ -759,7 +760,15 @@ describe("LedgerMail", function()
                 snapshot.Read(index)
             end
             assert.are.equal(3, rawCalls - before, "one client read for each mail")
-            assert.are.equal(0, calls.header, "no live read without a stale check")
+            -- Pass 1 of the ledger read is live: one read for each mail, once for the debounced read.
+            assert.are.equal(3, calls.header, "live reads do not grow with the events of the burst")
+            inbox[2].money = 5
+            calls.header = 0
+            for _ = 1, 20 do
+                bus:Emit("MAIL_INBOX_UPDATE")
+            end
+            advance(0.4)
+            assert.are.equal(3, calls.header, "20 events give the same count")
         end)
 
         it("reads pass 1 live, so a cached header cannot pair with the invoice of another mail", function()
