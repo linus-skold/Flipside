@@ -1002,6 +1002,17 @@ describe("SellingTab", function()
             assert.are.same({ "i12", "i14" }, idsOf(tab.nodes[3].children))
         end)
 
+        it("makes no bag read on a bag event while the tab is not active, and reads when it shows", function()
+            tab:Deselect()
+            local reads = bagReads
+            for _ = 1, 5 do
+                fire("BAG_UPDATE_DELAYED")
+            end
+            assert.are.equal(reads, bagReads)
+            tab:Select()
+            assert.are.equal(reads + 1, bagReads)
+        end)
+
         it("reads the bags on the post event too", function()
             local reads = bagReads
             fire("CREATED")

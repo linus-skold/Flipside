@@ -184,7 +184,7 @@ describe("Init", function()
                 "Flipside: client 1.60.1, build 70009, interface 16001",
                 "Flipside: /flip destroy opens the Destroy window",
                 "Flipside: more commands: tooltipstats, forget <Name-Realm>, sync [request], "
-                    .. "ledgerdebug, log, minimap, resetpos",
+                    .. "ledgerdebug, log, perf, minimap, resetpos",
             }, mock.messages)
         end)
 
@@ -335,7 +335,7 @@ describe("Init", function()
                 "Flipside: client 1.60.1, build 70009, interface 16001",
                 "Flipside: /flip destroy opens the Destroy window",
                 "Flipside: more commands: tooltipstats, forget <Name-Realm>, sync [request], "
-                    .. "ledgerdebug, log, minimap, resetpos",
+                    .. "ledgerdebug, log, perf, minimap, resetpos",
             }, mock.messages)
         end)
     end)

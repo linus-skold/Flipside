@@ -1657,7 +1657,11 @@ function Tab:_OnPosted()
     self:_QueueSync()
 end
 
+-- A tab that is not active makes no bag read (a mailbox take fires many bag events). It reads once when it shows.
 function Tab:_OnBags()
+    if not self.active then
+        return
+    end
     self:_QueueSync()
 end
 

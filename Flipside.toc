@@ -11,6 +11,7 @@
 Shared\Core\Log.lua
 Shared\Core\EventBus.lua
 Shared\Core\Scheduler.lua
+Shared\Core\Perf.lua
 Shared\Core\ItemString.lua
 Shared\Core\SettingsDB.lua
 Shared\Core\ItemInfoCache.lua
@@ -58,6 +59,7 @@ Shared\Services\MailCompose.lua
 Shared\Services\MailContacts.lua
 Shared\Services\BagSnapshot.lua
 Shared\Services\MailTake.lua
+Shared\Services\MailHeaders.lua
 Shared\Services\MailOpenAll.lua
 Shared\Services\MailingRun.lua
 Shared\Services\MailingLedger.lua

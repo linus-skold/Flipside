@@ -127,7 +127,18 @@ end
 
 -- Returns a cheap text of the header fields of all mails (no text read, no invoice read), or nil if the inbox
 -- cannot be read or a field is a secret value. Two equal texts mean that the inbox did not change.
-function Mail:_Signature()
+-- A header read for pass 1, the signature and the baseline. api.headerCached (one read for each MAIL_INBOX_UPDATE
+-- burst, shared with the other mail readers) is used when it exists. A read that must be live (live is true) and the
+-- stale checks between two steps use api.header.
+function Mail:_Header(index, live)
+    local api = self._api
+    if live or not api.headerCached then
+        return api.header(index)
+    end
+    return api.headerCached(index)
+end
+
+function Mail:_Signature(live)
     local api = self._api
     local total = api.numItems()
     if self:_Secret(total) or type(total) ~= "number" then
@@ -135,7 +146,7 @@ function Mail:_Signature()
     end
     local parts = { tostring(total) }
     for index = 1, math.min(total, LedgerMail.MAX_MAILS) do
-        local header = api.header(index)
+        local header = self:_Header(index, live)
         if type(header) ~= "table" then
             parts[#parts + 1] = "-"
         else
@@ -184,7 +195,9 @@ function Mail:_Read()
     local last = math.min(total, LedgerMail.MAX_MAILS)
     local headers, keys, keyCount = {}, {}, {}
     for index = 1, last do
-        local header = api.header(index)
+        -- Pass 1 reads live: the invoice and text reads of step 1 have no stale check,
+        -- so the header must be the live one.
+        local header = self:_Header(index, true)
         headers[index] = header
         if type(header) == "table" and not self:_AnySecret(header) then
             local key = headerKey(header)
@@ -648,7 +661,7 @@ function Mail:_Baseline()
     end
     local list = {}
     for index = 1, math.min(total, LedgerMail.MAX_MAILS) do
-        local header = api.header(index)
+        local header = self:_Header(index)
         if type(header) == "table" then
             if self:_AnySecret(header) then
                 return
@@ -686,7 +699,10 @@ function Mail:Refresh(reset, sync)
     end
     -- The header signature is cheap. If it is the same as at the last full read, the inbox did not change. The
     -- signature belongs to the headers of pass 1, so a change during the steps gives a new read at the end.
-    local signature = self:_Signature()
+    -- A read after a money gain is live too: the gain can come before MAIL_INBOX_UPDATE, with the old cache.
+    local live = sync == true or self._liveNext == true
+    self._liveNext = false
+    local signature = self:_Signature(live)
     if self._snapshot and signature and signature == self._signature then
         self._stats.unchanged = self._stats.unchanged + 1
         self:_Settle()
@@ -697,6 +713,7 @@ function Mail:Refresh(reset, sync)
         return self:_Read()
     end)
     self._sync = sync == true
+    self._live = live
     self:_Step(self._gen, signature)
 end
 
@@ -762,7 +779,7 @@ function Mail:_Apply(list, signature)
         end
         return
     end
-    self._signature = signature or self:_Signature()
+    self._signature = signature or self:_Signature(self._live)
     local drops = self._snapshot and self._Match(self._snapshot, list) or {}
     if self._cheap then
         -- The baseline has only headers. Each mail is still new to the full read: it gets its first-sight records.
@@ -808,6 +825,7 @@ end
 function Mail:_OnGain(amount)
     local drops = self:_TakePending(amount)
     if not drops then
+        self._liveNext = true
         self:_Schedule()
     end
     if not drops then
@@ -886,7 +904,8 @@ function Mail:_Prune()
 end
 
 -- deps: bus, buffer (Add), tracker (LedgerMoney: Context, Claim, SetMailMatcher, HeldMail, ReleaseHeldMail, Note),
--- api (numItems(), header(index) -> { sender, subject, money, itemCount, itemQuantity, itemLink },
+-- api (numItems(), header(index) -> { sender, subject, money, itemCount, itemQuantity, itemLink }, headerCached(index)
+-- optional: the same, from the shared header snapshot (a debounced read uses it; a sync read and a stale check do not),
 -- invoice(index) -> { type, itemName, player, bid, buyout, deposit, consignment, count } or nil, text(index) optional:
 -- reads the mail text so that the invoice becomes available), now (seconds),
 -- serverTime, character (function), after, itemKey(link), fingerprints (a saved table of fingerprint -> time) and

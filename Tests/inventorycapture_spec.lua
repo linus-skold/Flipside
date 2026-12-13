@@ -1,9 +1,17 @@
 local manifest = require("Tests.manifest")
 describe("InventoryCapture", function()
-    local ns, bus, saved, timers, reports, bags, bankSlots, mail, owned, failBags, attachmentReads, taking
+    local ns, bus, saved, timers, reports, bags, bankSlots, mail, owned, failBags, attachmentReads, taking,
+        headerCached
 
     local function link(id)
         return "|cff1eff00|Hitem:" .. id .. "::::::::60:::::|h[x]|h|r"
+    end
+
+    local function rawHeader(i)
+        local m = mail[i]
+        local name = m.name or i
+        return "pkg", "stat", "Sender" .. name, "Subject" .. name, m.money or 0, 0, 3, #m,
+            false, false, false, false, false, m.qty, nil
     end
 
     local function attach(extra)
@@ -29,12 +37,12 @@ describe("InventoryCapture", function()
                     end,
                 },
                 mail = {
+                    headerCached = function(i)
+                        return (headerCached or rawHeader)(i)
+                    end,
                     numItems = function() return #mail end,
                     header = function(i)
-                        local m = mail[i]
-                        local name = m.name or i
-                        return "pkg", "stat", "Sender" .. name, "Subject" .. name, m.money or 0, 0, 3, #m,
-                            false, false, false, false, false, m.qty, nil
+                        return rawHeader(i)
                     end,
                     itemLink = function(i, a)
                         attachmentReads = attachmentReads + 1
@@ -77,6 +85,7 @@ describe("InventoryCapture", function()
         end
         bus = ns.EventBus.New({})
         saved, timers, reports, failBags, attachmentReads, taking = {}, {}, {}, false, 0, false
+        headerCached = nil
         bags = { [0] = { { itemID = 10, hyperlink = link(10), stackCount = 4 } } }
         bankSlots = { [6] = { { itemID = 20, hyperlink = link(20), stackCount = 2 } } }
         mail = { { { link = link(30), count = 5 } } }
@@ -128,6 +137,18 @@ describe("InventoryCapture", function()
         run()
         assert.are.equal(5, last("mail")["30"])
         assert.are.equal(7, last("auctions")["40"])
+    end)
+
+    it("reads the signature from the shared header snapshot", function()
+        local cached = 0
+        headerCached = function(i)
+            cached = cached + 1
+            return rawHeader(i)
+        end
+        bus:Emit("MAIL_INBOX_UPDATE")
+        run()
+        assert.are.equal(#mail, cached, "one cached read for each mail in the signature")
+        assert.are.equal(5, last("mail")["30"])
     end)
 
     it("skips the attachment read and the save when the inbox headers do not change", function()

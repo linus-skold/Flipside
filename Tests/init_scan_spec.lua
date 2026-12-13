@@ -554,7 +554,7 @@ describe("Init scan", function()
                 "Flipside: commands: scan, scan stop, scan reset, price <item>, formula <text> [item], version",
                 "Flipside: /flip destroy opens the Destroy window",
                 "Flipside: more commands: tooltipstats, forget <Name-Realm>, sync [request], "
-                    .. "ledgerdebug, log, minimap, resetpos",
+                    .. "ledgerdebug, log, perf, minimap, resetpos",
             }, mock.messages)
         end)
 

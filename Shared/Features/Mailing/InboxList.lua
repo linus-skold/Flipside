@@ -140,9 +140,11 @@ end
 
 -- Reads one mail. api.header(index) is GetInboxHeaderInfo; the first nine results have the same meaning on both
 -- clients: package icon, stationery icon, sender, subject, money, COD, days left, item count, was read.
-function InboxList.ReadMail(api, index)
+-- With cached true, the read uses api.headerCached (the shared header snapshot) when the api has it.
+function InboxList.ReadMail(api, index, cached)
+    local read = cached and api.headerCached or api.headerLive or api.header
     local packageIcon, stationeryIcon, sender, subject, money, cod, days, itemCount, wasRead, _, _, _, isGM =
-        api.header(index)
+        read(index)
     return {
         index = index,
         icon = (packageIcon and not isGM) and packageIcon or stationeryIcon,
@@ -336,7 +338,9 @@ local function buildBar(view, parent)
     view:UpdateOpenAll()
 end
 
--- deps: api = { numItems() (GetInboxNumItems), header(index) (GetInboxHeaderInfo), open(index), openID()
+-- deps: api = { numItems() (GetInboxNumItems), header(index) (GetInboxHeaderInfo),
+-- headerCached(index) and headerLive(index) (optional, the same from the shared snapshot; the live one
+-- writes into it), open(index), openID()
 -- (the index of the open mail or 0), isModified() (optional, the Shift-click test), autoLoot(index) (optional,
 -- AutoLootMailItem), freeSlots() (optional, the free bag slots) }, notify(text) (optional, a short status),
 -- onTake() (optional, called when a take starts),
@@ -419,12 +423,13 @@ function InboxList:ToggleOpenAll()
     self:UpdateOpenAll()
 end
 
--- Reads all mails again and shows them. The scroll position stays.
-function InboxList:Refresh()
+-- Reads all mails again and shows them. The scroll position stays. A read from the shared header snapshot is the
+-- default. With live true, the read calls the client (after a command that changes a header with no event first).
+function InboxList:Refresh(live)
     local api = self.deps.api
     local mails = {}
     for index = 1, api.numItems() or 0 do
-        mails[index] = InboxList.ReadMail(api, index)
+        mails[index] = InboxList.ReadMail(api, index, not live)
     end
     self.mails = mails
     self.openID = api.openID() or 0
@@ -502,7 +507,7 @@ end
 -- Opens the mail with the client function. A second click on the open mail closes it, as the client does.
 function InboxList:Open(index)
     self.deps.api.open(index)
-    self:Refresh()
+    self:Refresh(true)
 end
 
 function InboxList:_HideClientFrames()

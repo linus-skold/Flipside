@@ -66,6 +66,43 @@ ns.bus = ns.EventBus.New({
     end,
 })
 
+-- The perf counter (/flip perf, SPEC 7.5). Its timer wrapper is timerAfter: the modules get it as their after.
+-- Other timers (direct C_Timer.After calls) are not counted.
+local function callerPlace()
+    if type(debugstack) ~= "function" then
+        return nil
+    end
+    -- Level 1 is this function, 2 is Perf:After, 3 is timerAfter, 4 is the module that sets the timer.
+    local line = tostring(debugstack(4, 1, 0)):match("[^\n]*")
+    local place = line:match("([%w_%.\\/%-]+:%d+)")
+    return place and (place:gsub("^Interface[\\/]AddOns[\\/]" .. addonName .. "[\\/]", ""))
+end
+
+if ns.Perf then
+    ns.perf = ns.Perf.New({
+        clock = debugprofilestop,
+        after = C_Timer.After,
+        stack = callerPlace,
+        write = function(line)
+            log("perf", "info", "%s", line)
+        end,
+        onChange = function(on)
+            ns.bus:SetTimeHook(on and function(event, ownerName, ms)
+                ns.perf:Record(tostring(event) .. " " .. tostring(ownerName), ms)
+            end or nil)
+        end,
+    })
+end
+
+local function timerAfter(seconds, fn)
+    if ns.perf then
+        -- Not a tail call: callerPlace counts this frame.
+        local result = ns.perf:After(seconds, fn)
+        return result
+    end
+    return C_Timer.After(seconds, fn)
+end
+
 ns.scheduler = ns.Scheduler.New({
     clock = debugprofilestop,
     onError = function(job, message)
@@ -683,7 +720,7 @@ local function openGuildSync()
                 end
                 return C_ChatInfo.SendAddonMessage(ns.GuildSyncCodec.PREFIX, text, chatType)
             end,
-            after = C_Timer.After,
+            after = timerAfter,
             clock = GetTime,
             onSent = function(text, channel)
                 log("sync", "debug", "sent a message of %d bytes (%s)", #text, tostring(channel))
@@ -718,7 +755,7 @@ local function openGuildSync()
             marker = markers[scope],
             queue = queue,
             clock = GetServerTime,
-            after = C_Timer.After,
+            after = timerAfter,
             random = math.random,
             registerPrefix = C_ChatInfo.RegisterAddonMessagePrefix,
             runJob = ns.StartJob,
@@ -834,7 +871,7 @@ local function openAHSearch()
         infoEvent = ns.AuctionClient.NameInfoEvent(),
         isAuctionHouseOpen = ns.IsAuctionHouseOpen,
         clock = GetTime,
-        after = C_Timer.After,
+        after = timerAfter,
     })
     if ok then
         ns.ahNameSearch = result
@@ -891,7 +928,7 @@ end
 
 -- Create the groups and operations store and the custom sources; they need the settings DB.
 -- The container reads of the client through one cache, so the readers of one bag event share one client read.
--- Returns { numSlots, itemInfo }. The cache clears on BAG_UPDATE_DELAYED and ITEM_LOCK_CHANGED.
+-- Returns { numSlots, itemInfo }. The cache clears on BAG_UPDATE_DELAYED; ITEM_LOCK_CHANGED clears one slot.
 local function containerApi()
     if not ns.bagSnapshot and ns.BagSnapshot then
         ns.bagSnapshot = ns.BagSnapshot.New({
@@ -908,7 +945,7 @@ end
 -- The mail take state: the bag and mail reads wait while a take runs (see MailTake).
 local function mailTake()
     if not ns.mailTake and ns.MailTake then
-        ns.mailTake = ns.MailTake.New({ bus = ns.bus, after = C_Timer.After })
+        ns.mailTake = ns.MailTake.New({ bus = ns.bus, after = timerAfter })
     end
     return ns.mailTake
 end
@@ -944,10 +981,7 @@ local function openRules()
         end
         -- The bag items with their stacks (bag and slot), for the Selling tab.
         ns.readBagStacks = function()
-            return (ns.BagItems.Read({
-                numSlots = C_Container.GetContainerNumSlots,
-                itemInfo = C_Container.GetContainerItemInfo,
-            }, resolver, { bagIDs = ns.Flavour.bagIDs(), stacks = true }))
+            return (ns.BagItems.Read(containerApi(), resolver, { bagIDs = ns.Flavour.bagIDs(), stacks = true }))
         end
         -- The bag stacks for the Destroy window, flat, with the bound items. Each one is { bag, slot, itemID, link }.
         ns.readDestroyStacks = function()
@@ -988,13 +1022,25 @@ local function openSearchLists()
     end
 end
 
+-- The inbox header reads of the client through one cache, so the readers of one MAIL_INBOX_UPDATE burst share one
+-- client read. It subscribes first, so the cache is empty before the other handlers of the event run.
+local function mailHeaders()
+    if not ns.mailHeaders and ns.MailHeaders and type(GetInboxHeaderInfo) == "function" then
+        ns.mailHeaders = ns.MailHeaders.New(GetInboxHeaderInfo, ns.bus)
+    end
+    return ns.mailHeaders
+end
+
 -- Client read functions for the inventory capture; mail is left out if the client has no mail functions.
 local function buildInventoryApi()
     local api = { container = containerApi() }
     if type(GetInboxNumItems) == "function" and type(GetInboxItemLink) == "function"
         and type(GetInboxItem) == "function" then
         api.mail = { numItems = GetInboxNumItems, itemLink = GetInboxItemLink, itemInfo = GetInboxItem,
-            header = type(GetInboxHeaderInfo) == "function" and GetInboxHeaderInfo or nil }
+            -- The steps of the mail read call the client live; the result goes into the header cache.
+            header = type(GetInboxHeaderInfo) == "function"
+                and (mailHeaders() and mailHeaders().Live or GetInboxHeaderInfo) or nil,
+            headerCached = mailHeaders() and mailHeaders().Read or nil }
     end
     if ns.AuctionClient.CanReadOwned() then
         api.auctions = { owned = ns.AuctionClient.OwnedAuctions }
@@ -1020,7 +1066,7 @@ local function openInventory()
             bagIDs = ns.Flavour.bagIDs(),
             bankIDs = ns.Flavour.bankIDs(),
             resolver = buildKeyResolver(),
-            after = C_Timer.After,
+            after = timerAfter,
             report = ns.ReportError,
             clock = debugprofilestop,
             slow = perfLine,
@@ -1055,7 +1101,7 @@ local function openLedger()
             loadAddOn = loadAddOn,
             inCombat = InCombatLockdown,
             now = GetServerTime,
-            after = C_Timer.After,
+            after = timerAfter,
             clock = debugprofilestop,
             slow = perfLine,
             startJob = ns.Scheduler and function(name, fn)
@@ -1162,7 +1208,7 @@ local function openLedgerMoney()
             now = GetTime,
             serverTime = GetServerTime,
             character = characterKey,
-            after = C_Timer.After,
+            after = timerAfter,
             report = ns.ReportError,
             isSecret = type(issecretvalue) == "function" and issecretvalue or nil,
             setting = function(key)
@@ -1218,14 +1264,22 @@ local function openLedgerMoney()
     end
 end
 
--- Read one mail header into a table. The call only reads.
-local function mailHeader(index)
-    local _, _, sender, subject, money, _, _, itemCount, _, _, _, _, _, quantity, link = GetInboxHeaderInfo(index)
+-- Read one mail header into a table. The call only reads. read is GetInboxHeaderInfo or the cached read.
+local function readMailHeader(read, index)
+    local _, _, sender, subject, money, _, _, itemCount, _, _, _, _, _, quantity, link = read(index)
     if sender == nil and subject == nil then
         return nil
     end
     return { sender = sender, subject = subject, money = money, itemCount = itemCount, itemQuantity = quantity,
         itemLink = link }
+end
+
+local function mailHeader(index)
+    return readMailHeader(mailHeaders() and mailHeaders().Live or GetInboxHeaderInfo, index)
+end
+
+local function mailHeaderCached(index)
+    return readMailHeader(mailHeaders().Read, index)
 end
 
 -- Read the invoice fields of one mail. The order is the one in Blizzard_MailFrame/MailFrame.lua.
@@ -1264,6 +1318,7 @@ local function openLedgerMail()
             fingerprints = {}
             ns.db:Set("account", KEY, fingerprints)
         end
+        mailHeaders() -- the header cache subscribes before the reader does
         ns.ledgerMail = ns.LedgerMail.Attach({
             bus = ns.bus,
             buffer = ns.ledgerBuffer,
@@ -1271,7 +1326,8 @@ local function openLedgerMail()
             clock = debugprofilestop,
             slow = perfLine,
             api = {
-                numItems = GetInboxNumItems, header = mailHeader, invoice = mailInvoice,
+                numItems = GetInboxNumItems, header = mailHeader, headerCached = mailHeaderCached,
+                invoice = mailInvoice,
                 text = type(GetInboxText) == "function" and function(index)
                     pcall(GetInboxText, index)
                 end or nil,
@@ -1285,7 +1341,7 @@ local function openLedgerMail()
             now = GetTime,
             serverTime = GetServerTime,
             character = characterKey,
-            after = C_Timer.After,
+            after = timerAfter,
             report = ns.ReportError,
             isSecret = type(issecretvalue) == "function" and issecretvalue or nil,
             strings = function(name)
@@ -1334,7 +1390,7 @@ local function openMailTotal()
                 DEFAULT_CHAT_FRAME:AddMessage(text)
             end,
             format = ns.TooltipLines.FormatMoney,
-            after = C_Timer.After,
+            after = timerAfter,
             enabled = function()
                 return ns.db:Get("account", "mail.totalLine") ~= false
             end,
@@ -1535,7 +1591,7 @@ local function openAutoRules()
         rules = ns.rules,
         readBags = ns.readBags,
         itemCache = ns.itemCache,
-        after = C_Timer.After,
+        after = timerAfter,
         print = printLine,
         take = mailTake(),
     })
@@ -1577,6 +1633,8 @@ local function createInboxList(page, blocked)
     local api = {
         numItems = GetInboxNumItems,
         header = GetInboxHeaderInfo,
+        headerLive = mailHeaders() and mailHeaders().Live or nil,
+        headerCached = mailHeaders() and mailHeaders().Read or nil,
         openID = function()
             return inbox.openMailID
         end,
@@ -1606,7 +1664,7 @@ local function createInboxList(page, blocked)
         openAll = ns.MailOpenAll.New({
             api = api,
             bus = ns.bus,
-            after = C_Timer.After,
+            after = timerAfter,
             take = mailTake(),
             formatMoney = ns.TooltipLines.FormatMoney,
             fullText = fullText,
@@ -1690,7 +1748,7 @@ local function openMailing()
             bus = ns.bus,
             clock = debugprofilestop,
             slow = perfLine,
-            after = C_Timer.After,
+            after = timerAfter,
             take = mailTake(),
             frame = function()
                 return _G.MailFrame
@@ -1725,7 +1783,7 @@ local function openMailing()
                 return ns.SendPage.Create(page, {
                     client = client,
                     bus = ns.bus,
-                    after = C_Timer.After,
+                    after = timerAfter,
                     characters = function()
                         return ns.holdings and ns.holdings:Characters() or {}
                     end,
@@ -1829,7 +1887,7 @@ local function openMailing()
                         return ns.MailingRun.New({
                             client = client,
                             bus = ns.bus,
-                            after = C_Timer.After,
+                            after = timerAfter,
                             delay = ns.Flavour.mailDelay,
                             bagWait = ns.Flavour.mailBagWait,
                             onProgress = callbacks.onProgress,
@@ -2096,7 +2154,7 @@ local function withMainWindow(action)
             db = ns.db,
             character = characterKey(),
             now = GetServerTime,
-            after = C_Timer.After,
+            after = timerAfter,
             getVersionLine = ns.VersionLine,
             openLog = ns.OpenLogWindow,
             guildSync = ns.guildSync and { isEnabled = guildSyncEnabled, setEnabled = ns.SetGuildSync,
@@ -2189,7 +2247,7 @@ function ns.OpenDestroyWindow()
                 log("destroy", "debug", "%s", text)
             end,
             bus = ns.bus,
-            after = C_Timer.After,
+            after = timerAfter,
             print = printLine,
             position = {
                 get = function()
@@ -2307,7 +2365,7 @@ openUI = function()
             bus = ns.bus,
             rules = ns.rules,
             formulaRun = ns.formulaRun,
-            after = C_Timer.After,
+            after = timerAfter,
             db = ns.db,
             scanStore = ns.scanStore,
             itemCache = ns.itemCache,
@@ -2616,6 +2674,15 @@ local function printScanHelp()
 end
 
 -- Print the build time of the tooltip lines in milliseconds.
+-- /flip perf: switch the perf counter on or off (SPEC 7.5). The state is for this session only.
+local function perfCommand()
+    if not ns.perf then
+        printLine("the perf counter is not available this session")
+        return
+    end
+    printLine("perf counter " .. (ns.perf:Toggle() and "on: one log line each second for the slowest 5" or "off"))
+end
+
 local function tooltipStatsCommand()
     local stats = ns.Tooltip and ns.Tooltip.stats
     if not stats or stats.count == 0 then
@@ -2757,6 +2824,9 @@ function ns.HandleSlash(msg)
     elseif command == "log" then
         ns.OpenLogWindow()
         return
+    elseif command == "perf" then
+        perfCommand()
+        return
     elseif command == "destroy" then
         ns.OpenDestroyWindow()
         return
@@ -2789,7 +2859,8 @@ function ns.HandleSlash(msg)
     if ns.ToggleMailbox then
         printLine("/flip mailbox switches between the Flipside mailbox and the Blizzard mailbox")
     end
-    printLine("more commands: tooltipstats, forget <Name-Realm>, sync [request], ledgerdebug, log, minimap, resetpos")
+    printLine("more commands: tooltipstats, forget <Name-Realm>, sync [request], ledgerdebug, log, perf, minimap, "
+        .. "resetpos")
 end
 
 SLASH_FLIPSIDE1 = "/flipside"

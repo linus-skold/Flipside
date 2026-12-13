@@ -20,6 +20,7 @@ function EventBus.New(options)
     self.clock = type(options.clock) == "function" and options.clock or nil
     self.slowMs = options.slowMs or EventBus.SLOW_MS
     self.onSlow = options.onSlow
+    self.onTime = options.onTime
     return self
 end
 
@@ -35,6 +36,15 @@ function EventBus.OwnerName(owner)
         return owner.ownerName
     end
     return tostring(owner)
+end
+
+-- Set or clear the function that receives the time of every handler: fn(event, ownerName, ms). It needs a clock.
+-- It is for the perf counter (/flip perf); the slow limit does not apply to it.
+function Bus:SetTimeHook(fn)
+    if fn ~= nil and type(fn) ~= "function" then
+        error("SetTimeHook: fn must be a function or nil", 2)
+    end
+    self.onTime = fn
 end
 
 -- Set or clear the function that receives handler failures.
@@ -149,9 +159,12 @@ function Bus:Emit(event, ...)
             if not ok and self.onError then
                 pcall(self.onError, event, entry.owner, err, stack)
             end
-            if started and self.onSlow then
+            if started and (self.onSlow or self.onTime) then
                 local elapsed = clock() - started
-                if elapsed >= self.slowMs then
+                if self.onTime then
+                    pcall(self.onTime, event, EventBus.OwnerName(entry.owner), elapsed)
+                end
+                if self.onSlow and elapsed >= self.slowMs then
                     pcall(self.onSlow, event, EventBus.OwnerName(entry.owner), elapsed)
                 end
             end
